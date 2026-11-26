@@ -1,0 +1,22 @@
+{
+  "product": "legends-capcut",
+  "banner_template": "precision-noir-matrix",
+  "social_template": "precision-noir-matrix-social",
+  "subtitle": "agent-native capcut desktop editing: compile, patch, watch and review every scene",
+  "font": "Legends Bold",
+  "font_sha256": "114834bd485d7d6d069a99251e151945ae82f52892664291e618374a9be27311",
+  "font_redistributed": false,
+  "renderer": "scripts/render_banner.py",
+  "files": [
+    {
+      "name": "banner.png",
+      "bytes": 28249,
+      "sha256": "d26e774d72c55621f043deadacb62ff6308a56b54366ffbee753ff2b309024de"
+    },
+    {
+      "name": "social-preview.png",
+      "bytes": 45588,
+      "sha256": "ba5a1310466435ee3ef29be00ad8745bf83c4efe85af806fbb34639bacc16bf6"
+    }
+  ]
+}

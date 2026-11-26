@@ -668,3 +668,73 @@ def test_review_burnin_reindexes_render_order(tmp_path: Path) -> None:
         for i, t in enumerate(_content(out)["tracks"]):
             for seg in t["segments"]:
                 assert seg["track_render_index"] == i, (mode, t.get("name"), i)
+
+
+# ---------------------------------------------------------------------------
+# F-13 single-call replace_path + duration_s, and zero orphan copies on rejection
+# ---------------------------------------------------------------------------
+
+
+def _replace_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_s: float = 2.5) -> tuple[Path, Path]:
+    import legends_capcut.patcher as P
+
+    vid = _fake_video(tmp_path)
+    spec = {"name": "rpl", "video_track": [_video_clip(vid, duration_s=5.0), _video_clip(vid, duration_s=3.0)]}
+    out = tmp_path / "rpl"
+    res = compile_draft(spec, out)
+    assert res["ok"], res["validation"]
+    short = _fake_video(tmp_path, "short.mp4")
+    probe = {"kind": "video", "width": 1280, "height": 720, "duration_us": int(short_s * 1_000_000),
+             "has_audio": False, "fps": 30.0}
+    monkeypatch.setattr(P, "probe_media", lambda *a, **k: dict(probe))
+    return out, short
+
+
+def _resource_files(out: Path) -> set[str]:
+    res = out / "Resources"
+    return {str(p.relative_to(res)) for p in res.rglob("*") if p.is_file()} if res.is_dir() else set()
+
+
+def test_single_call_replace_with_shorter_clip_and_duration(
+    tmp_path: Path, no_ffprobe: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, short = _replace_fixture(tmp_path, monkeypatch)
+    before_files = _resource_files(out)
+    res = patch_scene(out, "S01", replace_path=short, duration_s=2.0)
+    assert res["ok"], res["validation"]
+    assert res["new_duration_s"] == 2.0
+    seg = next(t for t in _content(out)["tracks"] if t["type"] == "video")["segments"][0]
+    assert seg["target_timerange"]["duration"] == 2_000_000
+    assert seg["source_timerange"]["start"] + seg["source_timerange"]["duration"] <= 2_500_000
+    added = _resource_files(out) - before_files
+    assert added == {str(Path("video") / "short.mp4")}, added
+    vmat = next(m for m in _content(out)["materials"]["videos"] if m["id"] == seg["material_id"])
+    assert vmat["path"].endswith("/Resources/video/short.mp4"), vmat["path"]
+    assert any("replaced media with short.mp4" in c for c in res["changes"]), res["changes"]
+    assert validate_draft(out)["ok"]
+
+
+def test_rejected_replace_copies_zero_files(
+    tmp_path: Path, no_ffprobe: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import legends_capcut.patcher as P
+
+    out, short = _replace_fixture(tmp_path, monkeypatch)
+    snapshot = (out / "draft_content.json").read_bytes()
+    meta_snapshot = (out / "draft_meta_info.json").read_bytes()
+    before_files = _resource_files(out)
+
+    # Too short for the unchanged 5s scene: refused before anything is copied.
+    with pytest.raises(ValueError, match="shorter than scene"):
+        patch_scene(out, "S01", replace_path=short)
+    # Still too short for the requested length.
+    with pytest.raises(ValueError):
+        patch_scene(out, "S01", replace_path=short, duration_s=3.0)
+    # Fits, but in-memory validation refuses the result.
+    monkeypatch.setattr(P, "validate_content", lambda *a, **k: {"ok": False, "errors": ["forced"], "warnings": []})
+    with pytest.raises(ValueError, match="nothing written"):
+        patch_scene(out, "S01", replace_path=short, duration_s=2.0)
+
+    assert _resource_files(out) == before_files
+    assert (out / "draft_content.json").read_bytes() == snapshot
+    assert (out / "draft_meta_info.json").read_bytes() == meta_snapshot

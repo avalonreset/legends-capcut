@@ -1,0 +1,101 @@
+{
+  "purpose": "Agent-native CapCut Desktop editing: a bidirectional draft compiler and reader, strict validator, surgical single-scene patcher, live playback eyes on the running editor, perpetual six-frame storyboards, a reveal-aware readability and overstay critic, beat sync, and a matching CLI and stdio MCP server.",
+  "scope": "Python 3.11+ standard-library CLI and stdio MCP server (zero mandatory pip dependencies) that compiles a plain JSON timeline spec into a complete CapCut Desktop project (video, overlay, text and audio tracks, transitions, animations, keyframes, fades, ducking, beat markers, review burn-in), decodes any project back into scenes S01, S02, patches one scene at a time with ripple and byte-identical untouched tracks, toggles track mute and hide flags, catalogs locally cached effects, resolves the active shortcut preset, maps music beats and sections, renders storyboard contact sheets, audits on-screen text readability and pacing, and drives the CapCut window on Windows (launch, open, scrub, watch playback, screenshot) through Legends Shell Kit.",
+  "recipe": {
+    "probe": [
+      {
+        "module": "legends_capcut",
+        "do": "import",
+        "present": [
+          "__version__"
+        ]
+      },
+      {
+        "module": "legends_capcut",
+        "args": [
+          "doctor"
+        ],
+        "do": "module-cli"
+      },
+      {
+        "do": "files-exist",
+        "paths": [
+          "docs/AGENT-RECIPE.md",
+          "docs/CAPCUT-928-INTERNALS.md",
+          "routes.json"
+        ]
+      }
+    ],
+    "run": {
+      "kind": "module",
+      "module": "legends_capcut",
+      "runtime": "python"
+    },
+    "pip": {
+      "kind": "path"
+    }
+  },
+  "commit": null,
+  "sha256": null,
+  "license": "MIT",
+  "version": "0.1.0",
+  "keywords": [
+    "capcut",
+    "capcut-desktop",
+    "video-editing",
+    "timeline",
+    "draft-compiler",
+    "scene-patcher",
+    "storyboard",
+    "readability",
+    "beat-sync",
+    "keyframes",
+    "transitions",
+    "mcp",
+    "precision-noir"
+  ],
+  "discovery": {
+    "instructions": [
+      "README.md",
+      "docs/AGENT-RECIPE.md",
+      "docs/CAPCUT-928-INTERNALS.md",
+      "routes.json"
+    ],
+    "setup": "Python 3.11+ standard library for the compiler, reader, validator and patcher. Optional extras: [beats] for beat sync, [vision] for storyboards, readability probes and GUI capture, [audio] for the vocal presence check. ffmpeg and ffprobe on PATH when present. GUI commands need Windows, CapCut Desktop and Legends Shell Kit.",
+    "signals": [
+      "capcut",
+      "capcut project",
+      "capcut draft",
+      "edit in capcut",
+      "build a capcut timeline",
+      "capcut scene",
+      "extend a scene",
+      "trim a clip in capcut",
+      "replace a clip in capcut",
+      "capcut transitions",
+      "capcut keyframes",
+      "beat sync video",
+      "storyboard contact sheet",
+      "video readability audit",
+      "watch capcut playback",
+      "capcut shortcuts"
+    ],
+    "examples": [
+      "Build a CapCut project from these clips and this song, cut on the downbeats",
+      "Show me the scenes in my CapCut project as S01, S02 and what text is on each",
+      "Make scene S03 a second and a half longer and keep everything after it in sync",
+      "Swap scene S02 for this shorter clip and shorten the scene to fit",
+      "Render a storyboard of every scene so I can review the cut without opening CapCut",
+      "Check whether the on-screen text stays up long enough to read",
+      "Open the project in CapCut, play it, and show me what it actually looks like"
+    ],
+    "not_for": "Exporting or rendering final video files (CapCut renders the export), editing projects this tool did not generate, downloading CapCut effects or templates, or automating CapCut accounts and cloud features."
+  },
+  "repo": "avalonreset/legends-capcut",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "dependencies": {}
+}

@@ -1,0 +1,303 @@
+{
+  "schema": "legends.routes/v1",
+  "module": "legends-capcut",
+  "entrypoints": {
+    "cli": "legends-capcut",
+    "mcp": "legends-capcut mcp",
+    "python": "legends_capcut"
+  },
+  "access_levels": {
+    "read": "Never writes anything.",
+    "write-generated-draft": "Writes only to projects this package generated; atomic, validated in memory first.",
+    "write-output": "Writes new files (JSON, PNG) to the output path you name.",
+    "gui-control": "Drives the visible CapCut window through Legends Shell Kit."
+  },
+  "routes": [
+    {
+      "id": "doctor",
+      "intent": "Check CapCut install, drafts folder, keymap, effect cache, ffmpeg and optional extras.",
+      "cli": "legends-capcut doctor",
+      "mcp_tool": "capcut_doctor",
+      "required": [],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "build",
+      "intent": "Compile a plain JSON timeline spec into a complete CapCut project.",
+      "cli": "legends-capcut build <spec> <out> [--review-burnin] [--register]",
+      "mcp_tool": "capcut_build",
+      "required": [
+        "timeline_spec",
+        "out_dir"
+      ],
+      "access": "write-generated-draft",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "inspect",
+      "intent": "Decode any CapCut project into scenes S01, S02 and its tracks, texts, transitions and keyframes.",
+      "cli": "legends-capcut inspect <draft>",
+      "mcp_tool": "capcut_inspect",
+      "required": [
+        "draft_dir"
+      ],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "validate",
+      "intent": "Strictly validate a project: schema, references, overlaps, keyframes and Timelines parity.",
+      "cli": "legends-capcut validate <draft>",
+      "mcp_tool": "capcut_validate",
+      "required": [
+        "draft_dir"
+      ],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "patch-scene",
+      "intent": "Surgically change one scene and ripple the rest while untouched tracks stay byte-identical.",
+      "cli": "legends-capcut patch-scene <draft> <scene> [--replace PATH] [--trim-in S] [--duration S|--extend S] [--text T]",
+      "mcp_tool": "capcut_patch_scene",
+      "required": [
+        "draft_dir",
+        "scene_id"
+      ],
+      "access": "write-generated-draft",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "review-burnin",
+      "intent": "Toggle the scene ID review track used during review passes.",
+      "cli": "legends-capcut review-burnin <draft> on|off|hide|show",
+      "mcp_tool": "capcut_review_burnin",
+      "required": [
+        "draft_dir",
+        "mode"
+      ],
+      "access": "write-generated-draft",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "track-flags",
+      "intent": "Mute or hide one track the way the CapCut track header does.",
+      "cli": "legends-capcut track-flags <draft> <track> [--mute|--unmute] [--hide|--show]",
+      "mcp_tool": "capcut_track_flags",
+      "required": [
+        "draft_dir",
+        "track"
+      ],
+      "access": "write-generated-draft",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "scan-effects",
+      "intent": "Catalog effects, transitions, animations, adjustments and blend modes cached on this machine.",
+      "cli": "legends-capcut scan-effects [--kind K] [--name N]",
+      "mcp_tool": "capcut_scan_effects",
+      "required": [],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "keymap",
+      "intent": "Resolve the active CapCut shortcut preset with factory-default fallback.",
+      "cli": "legends-capcut keymap [--all]",
+      "mcp_tool": "capcut_keymap",
+      "required": [],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "beat-sync",
+      "intent": "Map tempo, beats, downbeats and song sections to a beat_map.json and a diagnostic PNG.",
+      "cli": "legends-capcut beat-sync <audio> [--out-dir DIR]",
+      "mcp_tool": "capcut_beat_sync",
+      "required": [
+        "audio_path"
+      ],
+      "access": "write-output",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "storyboard",
+      "intent": "Render perpetual six-frame storyboard contact sheets per scene and per act.",
+      "cli": "legends-capcut storyboard <source> <out_dir>",
+      "mcp_tool": "capcut_storyboard",
+      "required": [
+        "source",
+        "out_dir"
+      ],
+      "access": "write-output",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "audit-readability",
+      "intent": "Critique on-screen text dwell against reading time, reveal timing, static overstay and shot pacing.",
+      "cli": "legends-capcut audit-readability <source>",
+      "mcp_tool": "capcut_audit_readability",
+      "required": [
+        "source"
+      ],
+      "access": "read",
+      "platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
+    },
+    {
+      "id": "gui-status",
+      "intent": "Report the CapCut process and window state.",
+      "cli": "legends-capcut gui status",
+      "mcp_tool": "capcut_gui_status",
+      "required": [],
+      "access": "read",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-windows",
+      "intent": "List CapCut windows.",
+      "cli": "legends-capcut gui windows",
+      "mcp_tool": "capcut_gui_windows",
+      "required": [],
+      "access": "read",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-launch",
+      "intent": "Launch CapCut and wait for the Home window.",
+      "cli": "legends-capcut gui launch [--wait S]",
+      "mcp_tool": "capcut_gui_launch",
+      "required": [],
+      "access": "gui-control",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-open",
+      "intent": "Open a project card from CapCut Home.",
+      "cli": "legends-capcut gui open [--row N]",
+      "mcp_tool": "capcut_gui_open",
+      "required": [],
+      "access": "gui-control",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-home",
+      "intent": "Return from the editor to CapCut Home, which saves the project.",
+      "cli": "legends-capcut gui home",
+      "mcp_tool": "capcut_gui_home",
+      "required": [],
+      "access": "gui-control",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-action",
+      "intent": "Fire a keymap action such as togglePlay in the CapCut editor.",
+      "cli": "legends-capcut gui action <name>",
+      "mcp_tool": "capcut_gui_action",
+      "required": [
+        "action_name"
+      ],
+      "access": "gui-control",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-scrub",
+      "intent": "Move the playhead to a fraction of the timeline.",
+      "cli": "legends-capcut gui scrub <x_frac>",
+      "mcp_tool": "capcut_gui_scrub",
+      "required": [
+        "x_frac"
+      ],
+      "access": "gui-control",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-watch",
+      "intent": "Watch real CapCut playback and write a frame strip PNG.",
+      "cli": "legends-capcut gui watch <out_png> [--duration S] [--fps N]",
+      "mcp_tool": "capcut_gui_watch",
+      "required": [
+        "out_png"
+      ],
+      "access": "write-output",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "gui-screenshot",
+      "intent": "Screenshot the CapCut window.",
+      "cli": "legends-capcut gui screenshot <out_png>",
+      "mcp_tool": "capcut_gui_screenshot",
+      "required": [
+        "out_png"
+      ],
+      "access": "write-output",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ]
+}

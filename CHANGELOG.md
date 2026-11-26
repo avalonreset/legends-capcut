@@ -12,3 +12,9 @@ First release.
 - Beat sync with downbeats, sections and a diagnostic chart.
 - Storyboard contact sheets, readability audit and Windows GUI control.
 - Command line tool and stdio MCP server.
+- A scene can take replacement media and a new duration in one patch call; the length check uses the requested duration.
+- Rejected patches copy no media: replacement files land in `Resources` only after in-memory validation passes, and are removed again if the save fails.
+- Release packaging: checks workflow on Ubuntu and Windows, citation, security, contributing, conduct, support and notice files, and a source distribution manifest.
+- `routes.json` route map covering every CLI and MCP operation, plus a catalog entry candidate.
+- Router skill vendored byte-exact with a pinned source commit and provenance record.
+- Banner and social preview art with a Pillow renderer.

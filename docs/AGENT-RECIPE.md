@@ -2,6 +2,23 @@
 
 How an agent should drive Legends CapCut. Every command prints one JSON object; read `ok` first, then `warnings`.
 
+This repository registers no skill of its own. The single `cto-legends` router skill (`skills/cto-legends/SKILL.md`) sends CapCut requests here; this file is the operator recipe it hands off to. `routes.json` maps every CLI command to its MCP tool, required arguments, access level and platforms.
+
+## Use it when
+
+The user wants to assemble a video edit in CapCut, turn clips and music into a timeline, inspect an existing CapCut project as scenes, extend, trim or replace one scene, add transitions, animations, keyframes, ducking or beat markers, mute or hide tracks, toggle scene ID burn-in, find which CapCut effects are cached locally, read the active CapCut shortcuts, beat-sync music, make storyboard contact sheets, audit readability and pacing, or drive the CapCut window (launch, open project, scrub, watch playback, screenshot).
+
+## Operator rules
+
+- `inspect`, `validate`, `scan-effects`, `keymap` and `doctor` are read only. Use them freely on any project.
+- Writes are refused (`PermissionError`, exit code `2`) on projects this tool did not generate and on protected project names. Do not try to work around the guard; build a new project instead.
+- Patch one scene at a time and re-run `inspect` after each patch. Scene ids are stable and follow timeline order.
+- A video scene cannot be extended past its media. Use `--replace` or a longer source.
+- A rejected patch writes nothing and copies no media into `Resources/`.
+- With `--no-ripple`, an overlapping change is refused and nothing is written.
+- CapCut renders the export. This tool prepares, inspects and reviews.
+- Close the project in CapCut (`gui home`) before patching it, then reopen it to see the change. An open editor overwrites disk edits when it saves.
+
 ## 1. Check readiness
 
 ```bash
@@ -114,6 +131,7 @@ legends-capcut audit-readability "Launch Teaser"
 legends-capcut inspect "Launch Teaser"
 legends-capcut patch-scene "Launch Teaser" S02 --extend 0.5
 legends-capcut patch-scene "Launch Teaser" S03 --replace media/better.mp4 --trim-in 2.0
+legends-capcut patch-scene "Launch Teaser" S05 --replace media/short.mp4 --duration 2.0
 legends-capcut patch-scene "Launch Teaser" S01 --text "A sharper point"
 legends-capcut patch-scene "Launch Teaser" S04 --no-scale-punch --hide
 ```
@@ -121,7 +139,8 @@ legends-capcut patch-scene "Launch Teaser" S04 --no-scale-punch --hide
 Rules the patcher enforces:
 
 - Later scenes and companion clips ripple. With `--no-ripple`, a change that would overlap the next scene is refused and nothing is written.
-- A video scene cannot be extended past the end of its media.
+- A video scene cannot be extended past the end of its media. When the replacement clip is shorter than the scene, pass `--duration` in the same call; the length check uses the new duration.
+- Replacement media is copied into `Resources/video/` only after the patched project validates in memory, so a refused patch leaves no orphan files.
 - Transitions, animations and keyframes are clamped to the new length.
 - Every track not involved in the patch is verified unchanged.
 - Only projects carrying the generated marker are writable.
@@ -148,4 +167,12 @@ Export inside CapCut. The package prepares and inspects projects; CapCut renders
 
 ## MCP equivalents
 
-Every command above has a `capcut_*` tool with the same arguments in snake case (`draft_dir`, `scene_id`, `extend_s`, `replace_path`, `timeline_spec`, `out_dir`, ...). Call `tools/list` for the exact schemas.
+Every command above has a `capcut_*` tool with the same arguments in snake case (`draft_dir`, `scene_id`, `extend_s`, `replace_path`, `timeline_spec`, `out_dir`, ...). Call `tools/list` for the exact schemas, or read `routes.json` for the command to tool map.
+
+Register the server with any MCP client:
+
+```json
+{"mcpServers": {"legends-capcut": {"command": "legends-capcut", "args": ["mcp"]}}}
+```
+
+Failures return `{"ok": false, "error_type": ..., "error": ...}` with `isError` set.

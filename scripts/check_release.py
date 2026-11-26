@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -22,11 +23,28 @@ REQUIRED = [
     "CAPABILITIES.md",
     "CHANGELOG.md",
     "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md",
+    "CITATION.cff",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SUPPORT.md",
+    "MANIFEST.in",
+    "routes.json",
+    ".legends-router-pin",
+    ".github/workflows/checks.yml",
     "pyproject.toml",
+    "assets/banner.png",
+    "assets/social-preview.png",
+    "assets/manifest.json",
     "docs/AGENT-RECIPE.md",
     "docs/CAPCUT-928-INTERNALS.md",
-    "skills/legends-capcut/SKILL.md",
+    "docs/catalog-entry.candidate.json",
+    "docs/router-provenance.json",
+    "skills/cto-legends/SKILL.md",
     "scripts/check_release.py",
+    "scripts/render_banner.py",
     "legends_capcut/__init__.py",
     "legends_capcut/__main__.py",
     "legends_capcut/draft.py",
@@ -42,10 +60,23 @@ REQUIRED = [
     "tests/test_draft_and_patcher.py",
     "tests/test_effects_keymap_and_mcp.py",
     "tests/test_storyboard_readability_gui.py",
+    "tests/test_hardening_regressions.py",
 ]
-EVERGREEN = ["README.md", "skills/legends-capcut/SKILL.md"]
+# Evergreen copy never pins a release number or a tool/module count. The vendored router
+# skill is byte-exact upstream text, so it is verified by hash instead.
+EVERGREEN = ["README.md", "docs/AGENT-RECIPE.md", "assets/manifest.json"]
 TEXT_SUFFIXES = {".md", ".py", ".json", ".toml", ".yml", ".yaml", ".in", ".txt", ".cfg", ".ini", ".cff", ".svg"}
-TEXT_NAMES = {"LICENSE", "NOTICE", "VERSION", ".legends-module", ".gitattributes", ".gitignore"}
+TEXT_NAMES = {"LICENSE", "NOTICE", "VERSION", ".legends-module", ".legends-router-pin", ".gitattributes", ".gitignore"}
+# Router skill pin: the single registered skill is the cto-legends router, vendored byte-exact.
+ROUTER_SKILL = "skills/cto-legends/SKILL.md"
+ROUTER_CANONICAL_REPO = "https://github.com/avalonreset/cto-legends"
+ROUTER_CANONICAL_PATH = "cto_legends/SKILL.md"
+ROUTER_PIN_RE = re.compile(r"[0-9a-f]{40}")
+ROUTES_SCHEMA = "legends.routes/v1"
+ROUTE_FIELDS = ("id", "intent", "cli", "mcp_tool", "required", "access", "platforms")
+ASSET_SIZES = {"banner.png": (1280, 360), "social-preview.png": (1280, 640)}
+WORKFLOW_NEEDS = ("ubuntu-latest", "windows-latest", "python -m pytest", "scripts/check_release.py")
+ACTION_PIN_RE = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)", re.M)
 FORBIDDEN = [
     r"(?i)[a-z]:\\users\\",
     r"(?i)\.tail[a-z0-9]+\.ts\.net",
@@ -202,6 +233,13 @@ def check_versions(root: Path) -> list[str]:
         headings = re.findall(r"^##\s+\[?(\d+\.\d+\.\d+)\]?", changelog.read_text(encoding="utf-8-sig"), re.M)
         if not headings or headings[0] != version:
             errors.append(f"CHANGELOG.md top entry {headings[:1]} != VERSION {version!r}")
+    for rel_path, pattern in (
+        ("CITATION.cff", rf"^version:\s*{re.escape(version)}\s*$"),
+        ("docs/catalog-entry.candidate.json", rf'"version"\s*:\s*"{re.escape(version)}"'),
+    ):
+        p = root / rel_path
+        if p.is_file() and not re.search(pattern, p.read_text(encoding="utf-8-sig"), re.M):
+            errors.append(f"{rel_path} version does not match VERSION {version!r}")
     module_file = root / ".legends-module"
     if module_file.is_file():
         name = module_file.read_text(encoding="utf-8-sig").strip()
@@ -225,6 +263,7 @@ def check_evergreen(root: Path) -> list[str]:
 
 
 def check_skill(root: Path) -> list[str]:
+    """One registered skill: the cto-legends router, byte-exact and pinned to its source commit."""
     errors: list[str] = []
     skills_dir = root / "skills"
     skill_files = sorted(
@@ -232,19 +271,160 @@ def check_skill(root: Path) -> list[str]:
         for p in skills_dir.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     ) if skills_dir.is_dir() else []
-    if skill_files != ["legends-capcut/SKILL.md"]:
+    if skill_files != ["cto-legends/SKILL.md"]:
         errors.append(f"One-skill rule violation under skills/: {skill_files}")
         return errors
-    text = (skills_dir / "legends-capcut" / "SKILL.md").read_text(encoding="utf-8-sig")
-    m = re.match(r"---\n(.*?)\n---\n", text.replace("\r\n", "\n"), re.S)
-    if not m:
-        errors.append("skills/legends-capcut/SKILL.md lacks YAML front matter")
+    raw = (root / ROUTER_SKILL).read_bytes()
+    m = re.match(r"---\n(.*?)\n---\n", raw.decode("utf-8", errors="replace"), re.S)
+    if not m or not re.search(r"^name:\s*cto-legends\s*$", m.group(1), re.M):
+        errors.append(f"{ROUTER_SKILL} front matter must name the cto-legends router")
+    if b"\r\n" in raw:
+        errors.append(f"{ROUTER_SKILL} must keep upstream LF line endings")
+    pin_path = root / ".legends-router-pin"
+    prov_path = root / "docs" / "router-provenance.json"
+    if not (pin_path.is_file() and prov_path.is_file()):
         return errors
-    front = m.group(1)
-    if not re.search(r"^name:\s*legends-capcut\s*$", front, re.M):
-        errors.append("SKILL.md front matter name must be legends-capcut")
-    if not re.search(r"^description:\s*\S", front, re.M):
-        errors.append("SKILL.md front matter needs a description")
+    pin = pin_path.read_text(encoding="utf-8-sig").strip()
+    if not ROUTER_PIN_RE.fullmatch(pin):
+        errors.append(f".legends-router-pin is not a full commit sha: {pin!r}")
+    try:
+        prov = json.loads(prov_path.read_text(encoding="utf-8-sig"))
+    except ValueError:
+        return errors + ["docs/router-provenance.json is not valid JSON"]
+    expected = {
+        "canonical_repo": ROUTER_CANONICAL_REPO,
+        "canonical_path": ROUTER_CANONICAL_PATH,
+        "vendored_path": ROUTER_SKILL,
+        "source_commit": pin,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    for key, want in expected.items():
+        if prov.get(key) != want:
+            errors.append(f"docs/router-provenance.json {key} {prov.get(key)!r} != {want!r}")
+    return errors
+
+
+def _registered_tools(root: Path) -> set[str]:
+    server = root / "legends_capcut" / "mcp_server.py"
+    if not server.is_file():
+        return set()
+    return set(re.findall(r'^\s{4}"(capcut_[a-z_]+)":\s*\{', server.read_text(encoding="utf-8-sig"), re.M))
+
+
+def check_routes(root: Path) -> list[str]:
+    """routes.json maps every registered MCP tool exactly once to a CLI command."""
+    errors: list[str] = []
+    path = root / "routes.json"
+    if not path.is_file():
+        return errors
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError:
+        return ["routes.json is not valid JSON"]
+    if doc.get("schema") != ROUTES_SCHEMA:
+        errors.append(f"routes.json schema must be {ROUTES_SCHEMA}")
+    if doc.get("module") != "legends-capcut":
+        errors.append("routes.json module must be legends-capcut")
+    levels = doc.get("access_levels") or {}
+    routes = doc.get("routes") or []
+    seen_ids: set[str] = set()
+    tools: list[str] = []
+    for i, route in enumerate(routes):
+        missing = [f for f in ROUTE_FIELDS if f not in route]
+        if missing:
+            errors.append(f"routes.json route {i} lacks {missing}")
+            continue
+        if route["id"] in seen_ids:
+            errors.append(f"routes.json duplicate id {route['id']}")
+        seen_ids.add(route["id"])
+        tools.append(route["mcp_tool"])
+        if not str(route["cli"]).startswith("legends-capcut "):
+            errors.append(f"routes.json {route['id']} cli must start with legends-capcut")
+        if route["access"] not in levels:
+            errors.append(f"routes.json {route['id']} access {route['access']!r} is not a declared access level")
+    registered = _registered_tools(root)
+    dupes = sorted({t for t in tools if tools.count(t) > 1})
+    if dupes:
+        errors.append(f"routes.json maps tools more than once: {dupes}")
+    for name in sorted(registered - set(tools)):
+        errors.append(f"routes.json is missing registered MCP tool: {name}")
+    for name in sorted(set(tools) - registered):
+        errors.append(f"routes.json names unregistered MCP tool: {name}")
+    return errors
+
+
+def _png_size(raw: bytes) -> tuple[int, int] | None:
+    if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", raw[16:24])
+
+
+def check_assets(root: Path) -> list[str]:
+    """Banner and social preview match the manifest digests and their fixed canvas sizes."""
+    errors: list[str] = []
+    manifest = root / "assets" / "manifest.json"
+    if not manifest.is_file():
+        return errors
+    try:
+        mdata = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        entries = list(mdata["files"])
+    except (ValueError, KeyError, TypeError):
+        return ["assets/manifest.json is not a manifest with files"]
+    if mdata.get("product") != "legends-capcut":
+        errors.append("assets/manifest.json product must be legends-capcut")
+    if mdata.get("font_redistributed") is not False:
+        errors.append("assets/manifest.json must set font_redistributed: false")
+    names = set()
+    for entry in entries:
+        name = str(entry.get("name", ""))
+        names.add(name)
+        try:
+            raw = (root / "assets" / name).read_bytes()
+        except OSError:
+            errors.append(f"Manifest asset missing: {name}")
+            continue
+        if len(raw) != entry.get("bytes"):
+            errors.append(f"Manifest byte mismatch: {name}")
+        if hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
+            errors.append(f"Manifest hash mismatch: {name}")
+        want = ASSET_SIZES.get(name)
+        if want and _png_size(raw) != want:
+            errors.append(f"assets/{name} must be {want[0]}x{want[1]}, found {_png_size(raw)}")
+    for name in sorted(set(ASSET_SIZES) - names):
+        errors.append(f"assets/manifest.json missing expected asset: {name}")
+    return errors
+
+
+def check_workflow(root: Path) -> list[str]:
+    errors: list[str] = []
+    path = root / ".github" / "workflows" / "checks.yml"
+    if not path.is_file():
+        return errors
+    text = path.read_text(encoding="utf-8-sig")
+    for need in WORKFLOW_NEEDS:
+        if need not in text:
+            errors.append(f"checks.yml must include {need!r}")
+    for ref in ACTION_PIN_RE.findall(text):
+        if not re.search(r"@[0-9a-f]{40}$", ref):
+            errors.append(f"checks.yml action is not pinned to a full commit sha: {ref}")
+    if not re.search(r"(?m)^permissions:\s*\n\s+contents:\s*read\s*$", text):
+        errors.append("checks.yml must declare read-only contents permissions")
+    return errors
+
+
+def check_manifest_in(root: Path) -> list[str]:
+    errors: list[str] = []
+    path = root / "MANIFEST.in"
+    if not path.is_file():
+        return errors
+    lines = {ln.strip() for ln in path.read_text(encoding="utf-8-sig").splitlines()}
+    for name in ("LICENSE", "NOTICE", "VERSION", ".legends-module", ".legends-router-pin", "routes.json",
+                 "CITATION.cff", "SECURITY.md", "THIRD_PARTY_NOTICES.md"):
+        if f"include {name}" not in lines:
+            errors.append(f"MANIFEST.in must include {name}")
+    for rule in ("recursive-include skills *.md", "recursive-include docs *.md *.json"):
+        if rule not in lines:
+            errors.append(f"MANIFEST.in must contain: {rule}")
     return errors
 
 
@@ -255,7 +435,7 @@ def check_tool_registry(root: Path) -> list[str]:
     cli = root / "legends_capcut" / "cli.py"
     if not (server.is_file() and cli.is_file()):
         return errors
-    registered = set(re.findall(r'^\s{4}"(capcut_[a-z_]+)":\s*\{', server.read_text(encoding="utf-8-sig"), re.M))
+    registered = _registered_tools(root)
     referenced = set(re.findall(r'return "(capcut_[a-z_]+)"', cli.read_text(encoding="utf-8-sig")))
     for name in sorted(referenced - registered):
         errors.append(f"cli.py routes to unregistered MCP tool: {name}")
@@ -273,6 +453,10 @@ def check(root: Path = ROOT) -> list[str]:
     errors.extend(check_evergreen(root))
     errors.extend(check_skill(root))
     errors.extend(check_tool_registry(root))
+    errors.extend(check_routes(root))
+    errors.extend(check_assets(root))
+    errors.extend(check_workflow(root))
+    errors.extend(check_manifest_in(root))
     pyproject = root / "pyproject.toml"
     if pyproject.is_file():
         text = pyproject.read_text(encoding="utf-8-sig")
@@ -307,7 +491,7 @@ def check(root: Path = ROOT) -> list[str]:
             for marker in INTERNAL_MARKERS + AI_ATTRIBUTION:
                 if re.search(marker, text):
                     errors.append(f"Internal marker or attribution ({marker}) must not ship: {rel}")
-        if rel.parts[0] == "legends_capcut" and path.suffix == ".py":
+        if path.suffix == ".py" and not is_self and (rel.parts[0] == "legends_capcut" or rel.parts[0] == "scripts"):
             for lineno, line in enumerate(text.splitlines(), 1):
                 if DRIVE_PATH_RE.search(line):
                     errors.append(f"Hardcoded drive path in package code: {rel}:{lineno}")

@@ -103,3 +103,11 @@ The CapCut Home list. `all_draft_store` holds one entry per project with its fol
 ## Shortcuts
 
 `keymapSettings` is INI with `[General] currentKeymapIndex`. Indexes `0` to `2` select `Custom1` to `Custom3`; the next indexes select the `Final Cut Pro X` and `Premiere Pro` presets. Each `Shortcut\<name>.json` is `{"name": ..., "sequence": {"<action>": ["<combo>", ...]}}`. Actions missing from the active preset fall back to factory defaults, for example `cutoff` `Ctrl+B`, `batchCut` `Ctrl+Shift+B`, `switchToSelect` `A`, `switchToCut` `B`, `exportVideo` `Ctrl+E`.
+
+## Editing while CapCut is open
+
+CapCut keeps the open project in memory and writes it back when you leave the editor or it autosaves. A disk edit made while the project is open is overwritten. Return to Home first (`legends-capcut gui home`, which saves), patch, then reopen the card. Because CapCut prefers the `Timelines` copy on open, a write that updates only the root `draft_content.json` is ignored, so every Legends CapCut write updates all four copies together.
+
+## Media in Resources
+
+Generated projects copy their media into `Resources/video`, `Resources/overlays` and `Resources/audio` and reference it with forward-slash paths. A name collision gets a short hash suffix instead of overwriting. Replacement media from `patch-scene --replace` is copied only after the patched project validates in memory, so a refused patch leaves the folder untouched.

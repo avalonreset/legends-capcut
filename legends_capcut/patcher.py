@@ -249,7 +249,19 @@ def patch_scene(
     cw, ch = int(canvas.get("width", 1920)), int(canvas.get("height", 1080))
 
     orig_src_start = int((seg.get("source_timerange") or {}).get("start", 0) or 0)
-    pending_meta: tuple[Path, dict[str, Any]] | None = None
+    # The requested length is known up front so a single call can swap in a shorter clip
+    # and shorten the scene to fit it.
+    new_dur = old_dur
+    if duration_s is not None:
+        new_dur = int(round(float(duration_s) * US_PER_SEC))
+    elif extend_s is not None:
+        new_dur = old_dur + int(round(float(extend_s) * US_PER_SEC))
+    if new_dur <= 0:
+        raise ValueError(f"Scene {sid} duration would become {new_dur / US_PER_SEC:.3f}s; must stay positive.")
+    speed = float(seg.get("speed", 1.0) or 1.0)
+
+    replace_src: Path | None = None
+    replace_probe: dict[str, Any] | None = None
     if replace_path is not None:
         src = Path(replace_path).resolve()
         probe = probe_media(src)
@@ -257,7 +269,9 @@ def patch_scene(
             raise ValueError(
                 f"Replacement {src.name} is {probe.get('kind')!r} media; main scenes need a video or photo."
             )
-        local = _copy_asset_into_resources(src, d_dir / "Resources" / "video", {})
+        # Nothing is copied into Resources/ until the patch has validated in memory; until
+        # then the material points at the source file so validation sees real media.
+        replace_src, replace_probe = src, probe
         old_cover = _compute_cover_scale(int(vmat.get("width", cw) or cw), int(vmat.get("height", ch) or ch), cw, ch)
         new_cover = _compute_cover_scale(probe["width"], probe["height"], cw, ch)
         clip = seg.get("clip") or {}
@@ -267,8 +281,8 @@ def patch_scene(
         ratio = new_scale / old_scale if old_scale else 1.0
         vmat.update(
             {
-                "path": _fwd_path(local),
-                "material_name": local.name,
+                "path": _fwd_path(src),
+                "material_name": src.name,
                 "type": probe["kind"],
                 "width": int(probe["width"]),
                 "height": int(probe["height"]),
@@ -286,15 +300,15 @@ def patch_scene(
                 for p in kf.get("keyframe_list", []):
                     p["values"] = [round(float(v) * ratio, 6) for v in p.get("values", [])]
         src_range = seg.get("source_timerange") or {}
-        if probe["kind"] == "video" and int(src_range.get("start", 0)) + int(src_range.get("duration", 0)) > probe["duration_us"]:
+        needed_src = max(1, int(round(new_dur * speed)))
+        if probe["kind"] == "video" and int(src_range.get("start", 0)) + needed_src > probe["duration_us"]:
             src_range["start"] = 0
-            if int(src_range.get("duration", 0)) > probe["duration_us"]:
+            if needed_src > probe["duration_us"]:
                 raise ValueError(
-                    f"Replacement media is {probe['duration_us'] / US_PER_SEC:.2f}s, shorter than scene {sid}; "
-                    "pass duration_s to shorten the scene too."
+                    f"Replacement media is {probe['duration_us'] / US_PER_SEC:.2f}s, shorter than scene {sid} "
+                    f"({new_dur / US_PER_SEC:.2f}s); pass duration_s to shorten the scene too."
                 )
-        pending_meta = (local, probe)
-        changes.append(f"replaced media with {local.name} (scale {old_scale:.4f} to {new_scale:.4f})")
+        replace_scale_note = f"(scale {old_scale:.4f} to {new_scale:.4f})"
 
     media_dur = int(vmat.get("duration", 0) or 0)
     is_video = vmat.get("type") == "video"
@@ -312,14 +326,6 @@ def patch_scene(
     if seg.get("source_timerange") is not None:
         _shift_keyframes(seg, int(seg["source_timerange"].get("start", 0)) - orig_src_start)
 
-    new_dur = old_dur
-    if duration_s is not None:
-        new_dur = int(round(float(duration_s) * US_PER_SEC))
-    elif extend_s is not None:
-        new_dur = old_dur + int(round(float(extend_s) * US_PER_SEC))
-    if new_dur <= 0:
-        raise ValueError(f"Scene {sid} duration would become {new_dur / US_PER_SEC:.3f}s; must stay positive.")
-    speed = float(seg.get("speed", 1.0) or 1.0)
     if is_video:
         src_start = int(seg["source_timerange"]["start"])
         if src_start + int(round(new_dur * speed)) > media_dur:
@@ -457,9 +463,20 @@ def patch_scene(
     if unexpected:
         raise RuntimeError(f"Internal guard: tracks {unexpected} changed unexpectedly; nothing written.")
     _validate_before_write(content, d_dir)
-    written = save_draft_content(d_dir, content)
-    if pending_meta is not None:
-        _register_meta_media(d_dir, *pending_meta)
+    copied: Path | None = None
+    if replace_src is not None and replace_probe is not None:
+        copied = _copy_asset_into_resources(replace_src, d_dir / "Resources" / "video", {})
+        vmat["path"] = _fwd_path(copied)
+        vmat["material_name"] = copied.name
+        changes.insert(0, f"replaced media with {copied.name} {replace_scale_note}")
+    try:
+        written = save_draft_content(d_dir, content)
+    except BaseException:
+        if copied is not None:
+            copied.unlink(missing_ok=True)
+        raise
+    if copied is not None and replace_probe is not None:
+        _register_meta_media(d_dir, copied, replace_probe)
     validation = validate_draft(d_dir)
     return {
         "ok": bool(validation["ok"]),

@@ -1,0 +1,22 @@
+include LICENSE
+include NOTICE
+include VERSION
+include .legends-module
+include .legends-router-pin
+include README.md
+include CAPABILITIES.md
+include CHANGELOG.md
+include CITATION.cff
+include CODE_OF_CONDUCT.md
+include CONTRIBUTING.md
+include SECURITY.md
+include SUPPORT.md
+include THIRD_PARTY_NOTICES.md
+include routes.json
+recursive-include .github *.yml
+recursive-include assets *.png *.json
+recursive-include docs *.md *.json
+recursive-include scripts *.py
+recursive-include skills *.md
+recursive-include tests *.py
+global-exclude __pycache__ *.py[cod]

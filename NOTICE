@@ -1,0 +1,14 @@
+legends-capcut
+Copyright (c) 2026 Benjamin Samar / Avalon Reset
+
+Independent open-source tooling that compiles, reads, validates and surgically patches
+CapCut Desktop projects, reviews them with storyboards and a readability critic, and
+drives the CapCut editor window for playback review.
+
+CapCut is a trademark of its respective owner. This project is an independent
+open-source module and is not affiliated with, sponsored by, or endorsed by CapCut,
+ByteDance, or any of their affiliates. It ships no CapCut code, assets, or effects;
+it only reads files already installed or cached on the user's machine.
+
+The central cto-legends router recipe is redistributed under the MIT license,
+copyright Benjamin Samar. See THIRD_PARTY_NOTICES.md for source links and details.
