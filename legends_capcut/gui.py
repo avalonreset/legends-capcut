@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 DEFAULT_SHELL_PS1 = Path(r"E:\legends-shell-kit\scripts\shell.ps1")
 
 # CapCut Desktop 9.2.8 Editor normalized viewport fractions (x0, y0, x1, y1)
-PLAYER_PREVIEW_BOX_FRAC = (0.24, 0.06, 0.76, 0.52)
+PLAYER_PREVIEW_BOX_FRAC = (0.268, 0.082, 0.742, 0.515)
 TIMELINE_RULER_X_FRACS = (0.14, 0.96)
 TIMELINE_RULER_Y_FRAC = 0.59
 
@@ -227,13 +227,17 @@ def _call_shell_command(
 
 
 def focus_window(hwnd: int) -> bool:
-    """Bring target HWND to foreground via Win32 user32 when available."""
+    """Bring target HWND to foreground via Win32 user32 without un-maximizing it."""
     if not hwnd or os.name != "nt":
         return False
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.ShowWindow(ctypes.c_void_p(int(hwnd)), 9)
-        return bool(user32.SetForegroundWindow(ctypes.c_void_p(int(hwnd))))
+        h = ctypes.c_void_p(int(hwnd))
+        # Only call SW_RESTORE (9) if the window is minimized; calling SW_RESTORE
+        # on a maximized window un-maximizes/shrinks it.
+        if user32.IsIconic(h):
+            user32.ShowWindow(h, 9)
+        return bool(user32.SetForegroundWindow(h))
     except Exception:
         return False
 
@@ -760,6 +764,8 @@ def stitch_playback_filmstrip(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     processed: list[Image.Image] = []
+    tw = max(160, int(tile_width))
+    th: int | None = None
     for raw_img in frames:
         rgb = raw_img.convert("RGB")
         if crop_player:
@@ -769,9 +775,9 @@ def stitch_playback_filmstrip(
             x1 = max(x0 + 16, int(round(w * player_box_frac[2])))
             y1 = max(y0 + 16, int(round(h * player_box_frac[3])))
             rgb = rgb.crop((x0, y0, x1, y1))
-        tw = max(160, int(tile_width))
-        aspect = rgb.height / float(max(1, rgb.width))
-        th = max(90, int(round(tw * aspect)))
+        if th is None:
+            aspect = rgb.height / float(max(1, rgb.width))
+            th = max(90, int(round(tw * aspect)))
         processed.append(rgb.resize((tw, th), Image.Resampling.LANCZOS))
 
     tw, th = processed[0].size

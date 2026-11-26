@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--drafts-root")
     c.add_argument("--font")
     c.add_argument("--review-burnin", action="store_true")
+    c.add_argument("--validate", action="store_true", help="Validate after build (always runs by default).")
 
     v = sub.add_parser("validate", help="Strict validator.")
     v.add_argument("draft")
@@ -83,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--trim-in", type=float)
     ps.add_argument("--duration", type=float)
     ps.add_argument("--extend", type=float)
+    ps.add_argument("--ripple", action="store_true", help="Ripple later segments (enabled by default).")
     ps.add_argument("--no-ripple", action="store_true")
     ps.add_argument("--text")
     ps.add_argument("--scale-punch", nargs="?", const="true", help="Add a scale punch (optional start scale, e.g. 1.08).")
@@ -123,11 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
     ar.add_argument("--max-statement-words", type=int)
     ar.add_argument("--no-probe-reveal", action="store_true")
     ar.add_argument("--max-static-overstay", type=float)
+    ar.add_argument("--out", help="Optional JSON file path to write the readability report.")
 
     g = sub.add_parser("gui", help="Drive the CapCut Desktop window.")
     gs = g.add_subparsers(dest="gui_command", required=True)
     gs.add_parser("status")
-    gs.add_parser("windows")
+    gs.add_parser("windows", aliases=["list-windows"])
     gl = gs.add_parser("launch")
     gl.add_argument("--wait", type=float)
     go = gs.add_parser("open")
@@ -212,6 +215,7 @@ def to_tool_call(ns: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         table = {
             "status": ("capcut_gui_status", {}),
             "windows": ("capcut_gui_windows", {}),
+            "list-windows": ("capcut_gui_windows", {}),
             "launch": ("capcut_gui_launch", {"wait_s": getattr(ns, "wait", None)}),
             "open": ("capcut_gui_open", {"row_index": getattr(ns, "row", None), "click_x": getattr(ns, "x", None), "click_y": getattr(ns, "y", None)}),
             "home": ("capcut_gui_home", {}),
@@ -235,7 +239,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     name, args = to_tool_call(ns)
     args = {k: v for k, v in args.items() if v is not None}
-    return _emit(call_tool(name, args))
+    result = call_tool(name, args)
+    out_file = getattr(ns, "out", None) if ns.command == "audit-readability" else None
+    if out_file:
+        from pathlib import Path
+        out_p = Path(out_file)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return _emit(result)
 
 
 if __name__ == "__main__":

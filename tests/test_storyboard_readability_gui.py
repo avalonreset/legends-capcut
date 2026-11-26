@@ -695,3 +695,22 @@ def test_gui_scrub_return_home_open_project_and_screenshot(
     assert st["ok"] is True
     assert st["editor_window"]["window_id"] == 50002
 
+
+def test_stitch_playback_filmstrip_handles_mixed_frame_dimensions(tmp_path: Path) -> None:
+    """Mixed 2560x1440 and 2558x1378 frames must never fail NumPy MAD."""
+    f1 = Image.new("RGB", (2560, 1440), (15, 20, 30))
+    f2 = Image.new("RGB", (2558, 1378), (40, 120, 160))
+    f3 = Image.new("RGB", (2560, 1440), (80, 30, 50))
+    out_png = tmp_path / "mixed_watch.png"
+    res = gui.stitch_playback_filmstrip(
+        [f1, f2, f3],
+        [0.0, 0.5, 1.0],
+        out_png,
+        crop_player=True,
+    )
+    assert res["frame_count"] == 3
+    assert len(res["frame_mads"]) == 2
+    assert res["mean_mad"] > 0.0
+    assert out_png.is_file()
+
+
