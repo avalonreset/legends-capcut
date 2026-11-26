@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "legends-capcut"
+version = "0.1.0"
+description = "Bidirectional CapCut Desktop draft compiler, inspector, strict validator, surgical single-scene patcher, local effect and keymap scanner, beat-sync engine, CLI, and thin stdio MCP server."
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{name = "Benjamin Samar / Avalon Reset"}]
+dependencies = []
+readme = "README.md"
+keywords = ["capcut", "video-editing", "draft", "timeline", "beat-sync", "mcp", "automation"]
+
+[project.optional-dependencies]
+beats = ["numpy>=1.24", "scipy>=1.10", "Pillow>=10"]
+audio = ["soundfile>=0.12"]
+test = ["pytest>=8"]
+
+[project.scripts]
+legends-capcut = "legends_capcut.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/avalonreset/legends-capcut"
+Documentation = "https://github.com/avalonreset/legends-capcut"
+Repository = "https://github.com/avalonreset/legends-capcut"
+Issues = "https://github.com/avalonreset/legends-capcut/issues"
+
+[tool.setuptools.packages.find]
+include = ["legends_capcut*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
