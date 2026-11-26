@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from typing import Any, Sequence
 
@@ -163,7 +164,13 @@ def _punch(raw: str | None, off: bool) -> Any:
         return None
     if raw.lower() == "true":
         return True
-    return float(raw)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"--scale-punch expects a number such as 1.08, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"--scale-punch expects a positive finite number, got {raw!r}")
+    return value
 
 
 def to_tool_call(ns: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -237,7 +244,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return serve()
     from .mcp_server import call_tool
 
-    name, args = to_tool_call(ns)
+    try:
+        name, args = to_tool_call(ns)
+    except ValueError as exc:
+        return _emit({"ok": False, "error_type": "InvalidArguments", "error": str(exc)})
     args = {k: v for k, v in args.items() if v is not None}
     result = call_tool(name, args)
     out_file = getattr(ns, "out", None) if ns.command == "audit-readability" else None

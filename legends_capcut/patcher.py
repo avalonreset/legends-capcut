@@ -35,6 +35,7 @@ from .draft import (
     decode_track_attribute,
     find_main_track,
     guard_generated_draft,
+    keyframe_window,
     load_draft_content,
     main_scene_segments,
     make_text_segment,
@@ -47,6 +48,7 @@ from .draft import (
     scale_punch_track,
     scene_badge_text,
     set_text_material_text,
+    validate_content,
     validate_draft,
 )
 
@@ -80,14 +82,31 @@ def _check_overlaps(content: dict[str, Any]) -> list[str]:
     return problems
 
 
-def _clamp_keyframes(seg: dict[str, Any], new_dur: int) -> None:
+def _clamp_keyframes(seg: dict[str, Any], new_dur: int | None = None) -> None:
+    """Clamp keyframes into the segment's CapCut keyframe window.
+
+    Media segments use the source window [src.start, src.start + src.duration]; free
+    (text) segments use [0, target duration].
+    """
+    lo, hi = keyframe_window(seg)
+    if seg.get("source_timerange") is None and new_dur is not None:
+        lo, hi = 0, int(new_dur)
     for kf in seg.get("common_keyframes", []) or []:
         pts: dict[int, dict[str, Any]] = {}
         for p in kf.get("keyframe_list", []):
-            t = max(0, min(int(p.get("time_offset", 0)), int(new_dur)))
+            t = max(lo, min(int(p.get("time_offset", 0)), hi))
             p["time_offset"] = t
             pts[t] = p
         kf["keyframe_list"] = [pts[t] for t in sorted(pts)]
+
+
+def _shift_keyframes(seg: dict[str, Any], delta_us: int) -> None:
+    """Move every keyframe by delta_us (source in-point moved, keep animation on the same frames of the cut)."""
+    if not delta_us:
+        return
+    for kf in seg.get("common_keyframes", []) or []:
+        for p in kf.get("keyframe_list", []):
+            p["time_offset"] = int(p.get("time_offset", 0)) + int(delta_us)
 
 
 def _set_duration(seg: dict[str, Any], new_dur: int, content: dict[str, Any]) -> None:
@@ -98,6 +117,40 @@ def _set_duration(seg: dict[str, Any], new_dur: int, content: dict[str, Any]) ->
         src["duration"] = max(1, int(round(new_dur * speed)))
     _clamp_keyframes(seg, new_dur)
     rebase_out_animations(content, seg)
+
+
+def _reindex_tracks(content: dict[str, Any]) -> None:
+    """Keep segment.track_render_index equal to the track's position after inserts/removals."""
+    for ti, tr in enumerate(content.get("tracks", [])):
+        for s in tr.get("segments", []):
+            if "track_render_index" in s:
+                s["track_render_index"] = ti
+
+
+def _remove_segment(content: dict[str, Any], track: dict[str, Any], seg: dict[str, Any]) -> int:
+    """Remove seg from track plus any material no other segment references."""
+    mine = {str(seg.get("material_id"))} | {str(r) for r in seg.get("extra_material_refs", [])}
+    track["segments"] = [s for s in track.get("segments", []) if s is not seg]
+    others: set[str] = set()
+    for tr in content.get("tracks", []):
+        for s in tr.get("segments", []):
+            others.add(str(s.get("material_id")))
+            others.update(str(r) for r in s.get("extra_material_refs", []))
+    drop = mine - others
+    removed = 0
+    for bucket, arr in (content.get("materials") or {}).items():
+        if isinstance(arr, list):
+            keep = [m for m in arr if not (isinstance(m, dict) and str(m.get("id")) in drop)]
+            removed += len(arr) - len(keep)
+            content["materials"][bucket] = keep
+    return removed
+
+
+def _validate_before_write(content: dict[str, Any], d_dir: Path) -> None:
+    """Validate the mutated content in memory; refuse to write anything that would fail."""
+    report = validate_content(content, d_dir, strict_keyframes=True)
+    if not report["ok"]:
+        raise ValueError("Patch rejected, the result would not validate (nothing written): " + "; ".join(report["errors"][:5]))
 
 
 def _clamp_transitions(content: dict[str, Any], main: dict[str, Any]) -> None:
@@ -195,9 +248,15 @@ def patch_scene(
     canvas = content.get("canvas_config") or {}
     cw, ch = int(canvas.get("width", 1920)), int(canvas.get("height", 1080))
 
+    orig_src_start = int((seg.get("source_timerange") or {}).get("start", 0) or 0)
+    pending_meta: tuple[Path, dict[str, Any]] | None = None
     if replace_path is not None:
         src = Path(replace_path).resolve()
         probe = probe_media(src)
+        if probe.get("kind") not in ("video", "photo"):
+            raise ValueError(
+                f"Replacement {src.name} is {probe.get('kind')!r} media; main scenes need a video or photo."
+            )
         local = _copy_asset_into_resources(src, d_dir / "Resources" / "video", {})
         old_cover = _compute_cover_scale(int(vmat.get("width", cw) or cw), int(vmat.get("height", ch) or ch), cw, ch)
         new_cover = _compute_cover_scale(probe["width"], probe["height"], cw, ch)
@@ -234,7 +293,7 @@ def patch_scene(
                     f"Replacement media is {probe['duration_us'] / US_PER_SEC:.2f}s, shorter than scene {sid}; "
                     "pass duration_s to shorten the scene too."
                 )
-        _register_meta_media(d_dir, local, probe)
+        pending_meta = (local, probe)
         changes.append(f"replaced media with {local.name} (scale {old_scale:.4f} to {new_scale:.4f})")
 
     media_dur = int(vmat.get("duration", 0) or 0)
@@ -243,8 +302,15 @@ def patch_scene(
         t_us = int(round(float(trim_in_s) * US_PER_SEC))
         if t_us < 0:
             raise ValueError("trim_in_s must be >= 0")
+        if vmat.get("type") == "video" and t_us >= int(vmat.get("duration", 0) or 0):
+            raise ValueError(
+                f"trim_in_s {trim_in_s:.3f}s is at or past the end of the {int(vmat.get('duration', 0)) / US_PER_SEC:.3f}s clip."
+            )
         seg["source_timerange"]["start"] = t_us
         changes.append(f"trim_in set to {trim_in_s:.3f}s")
+
+    if seg.get("source_timerange") is not None:
+        _shift_keyframes(seg, int(seg["source_timerange"].get("start", 0)) - orig_src_start)
 
     new_dur = old_dur
     if duration_s is not None:
@@ -270,13 +336,17 @@ def patch_scene(
     elif trim_in_s is not None:
         _set_duration(seg, new_dur, content)
 
+    clamped: list[str] = []
     if delta != 0:
+        new_end = old_end + delta
         for ti, tr in enumerate(content.get("tracks", [])):
+            is_companion_track = tr.get("type") == "text" and tr.get("name") in (STATEMENT_TRACK_NAME, BURNIN_TRACK_NAME)
             for other in tr.get("segments", []):
                 if other is seg:
                     continue
                 o_start, o_dur = _seg_start(other), _seg_dur(other)
-                if o_start == old_start and o_dur == old_dur and ti != main_i:
+                o_end = o_start + o_dur
+                if is_companion_track and o_start == old_start and o_dur == old_dur:
                     _set_duration(other, new_dur, content)
                     resized.append(str(other.get("id")))
                     touched.add(ti)
@@ -284,6 +354,15 @@ def patch_scene(
                     other["target_timerange"]["start"] = o_start + delta
                     rippled += 1
                     touched.add(ti)
+                elif ripple and delta < 0 and ti != main_i and o_start < old_end and o_end > new_end:
+                    # Straddles the removed time: cues ending inside it stop at the new scene end,
+                    # longer segments (music beds) lose exactly the removed span.
+                    target_end = new_end if o_end <= old_end else o_end + delta
+                    _set_duration(other, max(1, target_end - o_start), content)
+                    clamped.append(str(other.get("id")))
+                    touched.add(ti)
+                    if o_start >= new_end:
+                        warnings.append(f"Segment {other.get('id')} started inside the removed time and was shortened to 1us.")
         if ripple:
             changes.append(f"rippled {rippled} later segments by {delta / US_PER_SEC:+.3f}s")
 
@@ -302,7 +381,15 @@ def patch_scene(
                     break
             if target:
                 break
-        if target:
+        if text == "":
+            if target:
+                t_ti, t_seg = target
+                _remove_segment(content, content["tracks"][t_ti], t_seg)
+                touched.add(t_ti)
+                changes.append("statement text removed")
+            else:
+                changes.append("no statement to remove")
+        elif target:
             _, tmat = material_index(content).get(target[1].get("material_id"), (None, None))
             if tmat is None:
                 raise ValueError(f"Statement for {sid} has a broken material reference.")
@@ -330,7 +417,13 @@ def patch_scene(
         kfs = [k for k in (seg.get("common_keyframes") or []) if k.get("property_type") != "KFTypeScaleX"]
         if add_scale_punch is not False:
             base = float(((seg.get("clip") or {}).get("scale") or {}).get("x", 1.0))
-            trk = scale_punch_track(add_scale_punch, base, _seg_dur(seg))
+            src_rng = seg.get("source_timerange")
+            trk = scale_punch_track(
+                add_scale_punch, base, _seg_dur(seg),
+                source_start_us=int(src_rng["start"]) if src_rng is not None else None,
+                source_duration_us=int(src_rng["duration"]) if src_rng is not None else None,
+                speed=float(seg.get("speed", 1.0) or 1.0),
+            )
             if trk:
                 kfs.append(trk)
                 if seg.get("uniform_scale"):
@@ -363,7 +456,10 @@ def patch_scene(
     unexpected = [i for i, (b, a) in enumerate(zip(before, after)) if b != a and i not in touched]
     if unexpected:
         raise RuntimeError(f"Internal guard: tracks {unexpected} changed unexpectedly; nothing written.")
+    _validate_before_write(content, d_dir)
     written = save_draft_content(d_dir, content)
+    if pending_meta is not None:
+        _register_meta_media(d_dir, *pending_meta)
     validation = validate_draft(d_dir)
     return {
         "ok": bool(validation["ok"]),
@@ -377,6 +473,7 @@ def patch_scene(
         "delta_s": round(delta / US_PER_SEC, 6),
         "rippled_segments": rippled,
         "resized_companions": resized,
+        "clamped_segments": clamped,
         "touched_tracks": sorted(touched),
         "untouched_tracks_preserved": True,
         "duration_s": round(int(content.get("duration", 0)) / US_PER_SEC, 6),
@@ -458,7 +555,9 @@ def set_review_burnin(draft_dir: str | Path, *, mode: str = "on") -> dict[str, A
             content["tracks"].remove(track)
             action = "deleted"
     if action != "unchanged":
+        _reindex_tracks(content)
         recompute_duration(content)
+        _validate_before_write(content, d_dir)
         save_draft_content(d_dir, content)
     _, track = _find_track(content, BURNIN_TRACK_NAME)
     state = decode_track_attribute(track.get("attribute", 0)) if track is not None else None
@@ -522,6 +621,7 @@ def set_track_flags(
     mirrored = all(int(s.get("track_attribute", 0) or 0) == new for s in track.get("segments", []))
     if new != old or not mirrored:
         apply_track_attribute(track, new)
+        _validate_before_write(content, d_dir)
         save_draft_content(d_dir, content)
     state = decode_track_attribute(new)
     validation = validate_draft(d_dir)

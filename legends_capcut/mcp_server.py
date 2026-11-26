@@ -11,6 +11,7 @@ import contextlib
 import importlib
 import io
 import json
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -126,11 +127,12 @@ def _beats(a: dict[str, Any]) -> dict[str, Any]:
 def _source(raw: Any) -> Any:
     """Resolve a bare CapCut project name to its folder; pass paths and dicts through."""
     if isinstance(raw, str):
-        p = Path(raw)
-        if not p.is_absolute() and len(p.parts) == 1 and not p.exists():
-            from .draft import default_drafts_root
+        from .draft import _is_bare_name, default_drafts_root
 
-            candidate = default_drafts_root() / p
+        # Judge the raw string: Path("./MyCut").parts drops the "./", but the caller
+        # explicitly asked for the working directory.
+        if _is_bare_name(raw) and not Path(raw).exists():
+            candidate = default_drafts_root() / raw
             if candidate.is_dir():
                 return str(candidate)
     return raw
@@ -260,9 +262,9 @@ TOOLS: dict[str, dict[str, Any]] = {
         "handler": _beats,
     },
     "capcut_storyboard": {
-        "description": "Perpetual storyboard contact sheets per scene and act for a draft or rendered video.",
+        "description": "Perpetual storyboard contact sheets per scene and act for a CapCut draft or timeline spec.",
         "inputSchema": _schema(
-            {"source": _s("Draft folder or rendered video."), "out_dir": _s("Output folder."), "beat_map_path": _s("Beat map JSON."),
+            {"source": _s("CapCut draft folder, draft_content.json, or timeline_spec.json."), "out_dir": _s("Output folder."), "beat_map_path": _s("Beat map JSON."),
              "font_path": _s("Font for labels."), "thumb_width": _s("Thumbnail width px.", "integer"),
              "frames_per_scene": _s("Frames per scene sheet.", "integer"), "act_frames_per_scene": _s("Frames per scene on act sheets.", "integer"),
              "include_per_scene": _s("Write per-scene sheets.", "boolean"), "include_per_act": _s("Write per-act sheets.", "boolean")},
@@ -273,7 +275,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     "capcut_audit_readability": {
         "description": "Readability audit: on-screen dwell vs reading time, subtitle placement, text over UI, shot pacing, statement length.",
         "inputSchema": _schema(
-            {"source": _s("Draft folder or rendered video."), "min_ratio": _s("Minimum dwell/read ratio.", "number"),
+            {"source": _s("CapCut draft folder, draft_content.json, or timeline_spec.json."), "min_ratio": _s("Minimum dwell/read ratio.", "number"),
              "gold_ratio": _s("Gold dwell/read ratio.", "number"), "forbid_bottom_subtitles": _s("Flag bottom subtitles.", "boolean"),
              "forbid_text_over_ui": _s("Flag text over UI regions.", "boolean"), "min_avg_shot_s": _s("Minimum average shot length.", "number"),
              "max_statement_words": _s("Max words per statement.", "integer"), "probe_reveal": _s("Probe reveal timing.", "boolean"),
@@ -334,7 +336,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         return {"ok": False, "error_type": "InvalidArguments", "error": f"Missing required arguments for {name}: {missing}"}
     try:
         return tool["handler"](args)
-    except (PermissionError, ValueError, FileNotFoundError, KeyError, RuntimeError, ImportError, OSError) as exc:
+    except (
+        PermissionError, ValueError, FileNotFoundError, KeyError, RuntimeError, ImportError, OSError,
+        subprocess.SubprocessError,
+    ) as exc:
         return {"ok": False, "error_type": type(exc).__name__, "error": str(exc)}
 
 
@@ -344,13 +349,27 @@ def _to_jsonable(obj: Any) -> Any:
 
 def handle_message(msg: Any) -> dict[str, Any] | None:
     """Handle one JSON-RPC message; returns the response or None for notifications."""
-    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
-        return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
-                "error": {"code": -32600, "message": "Invalid Request"}}
+    if (
+        not isinstance(msg, dict)
+        or msg.get("jsonrpc") != "2.0"
+        or not isinstance(msg.get("method"), str)
+    ):
+        mid = msg.get("id") if isinstance(msg, dict) else None
+        if not isinstance(mid, (str, int)) or isinstance(mid, bool):
+            mid = None
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": "Invalid Request"}}
     method = msg["method"]
     mid = msg.get("id")
-    is_notification = "id" not in msg
-    params = msg.get("params") or {}
+    if "id" not in msg:
+        # JSON-RPC notifications never get a response (and never run tools).
+        return None
+    raw_params = msg.get("params")
+    if raw_params is None:
+        params: dict[str, Any] = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Invalid params: expected an object"}}
 
     def ok(result: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": mid, "result": result}
@@ -370,15 +389,19 @@ def handle_message(msg: Any) -> dict[str, Any] | None:
         return ok({"tools": [{"name": n, "description": t["description"], "inputSchema": t["inputSchema"]} for n, t in TOOLS.items()]})
     if method == "tools/call":
         name = params.get("name")
-        if name not in TOOLS:
+        arguments = params.get("arguments")
+        if arguments is not None and not isinstance(arguments, dict):
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}}
+        if not isinstance(name, str) or name not in TOOLS:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
         sink = io.StringIO()
         with contextlib.redirect_stdout(sink):
             try:
-                result = call_tool(name, params.get("arguments") or {})
+                result = call_tool(name, arguments or {})
             except Exception as exc:  # defensive: never kill the server
-                result = {"ok": False, "error_type": type(exc).__name__, "error": str(exc),
-                          "traceback": traceback.format_exc(limit=4)}
+                # Tracebacks go to stderr only; clients get a clean error.
+                sys.stderr.write(traceback.format_exc(limit=8))
+                result = {"ok": False, "error_type": type(exc).__name__, "error": str(exc)}
         if sink.getvalue():
             sys.stderr.write(sink.getvalue())
         result = _to_jsonable(result)
@@ -388,8 +411,6 @@ def handle_message(msg: Any) -> dict[str, Any] | None:
             "structuredContent": result,
             "isError": bool(is_error),
         })
-    if is_notification:
-        return None
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
@@ -406,7 +427,9 @@ def serve(stdin: Any = None, stdout: Any = None) -> int:
         except ValueError:
             resp: Any = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
-            if isinstance(msg, list):
+            if isinstance(msg, list) and not msg:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+            elif isinstance(msg, list):
                 resp = [r for r in (handle_message(m) for m in msg) if r is not None] or None
             else:
                 resp = handle_message(msg)

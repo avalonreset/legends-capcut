@@ -48,6 +48,8 @@ PROTECTED_DRAFT_NAMES = frozenset({"1030", "1027", "1019", "bleu dott"})
 BURNIN_TRACK_NAME = "SCENE IDs (HIDE BEFORE EXPORT)"
 STATEMENT_TRACK_NAME = "CENTER STATEMENTS"
 PLACEHOLDER_RE = re.compile(r"^##_draftpath_placeholder_[^#]*_##[\\/](.+)$")
+SAFE_TIMELINE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+ROOT_META_FILENAME = "root_meta_info.json"
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
 AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".aac", ".m4a", ".flac", ".ogg", ".opus"})
@@ -491,6 +493,7 @@ def probe_media(path: str | Path, hints: dict[str, Any] | None = None) -> dict[s
         try:
             proc = subprocess.run(
                 [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(p)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1424,6 +1427,7 @@ def _extract_cover_jpg(first_visual_path: Path | None, cover_out: Path) -> bool:
         return False
     cmd = [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-v",
         "error",
@@ -1438,7 +1442,7 @@ def _extract_cover_jpg(first_visual_path: Path | None, cover_out: Path) -> bool:
         str(cover_out),
     ]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return False
     return res.returncode == 0 and cover_out.is_file()
@@ -1454,13 +1458,55 @@ def _register_in_root_meta(
     materials_size_bytes: int,
     now_us: int,
 ) -> dict[str, Any]:
-    if not root_meta_path.is_file():
-        raise FileNotFoundError(f"CapCut root_meta_info.json not found at {root_meta_path}")
-
-    data = json.loads(root_meta_path.read_text(encoding="utf-8"))
+    root_meta_path = Path(root_meta_path)
+    data = _guard_root_meta_path(root_meta_path)
     bak_path = root_meta_path.with_suffix(".json.legends-backup")
     if not bak_path.exists():
         shutil.copy2(root_meta_path, bak_path)
+    return _upsert_root_meta_entry(
+        root_meta_path, data, bak_path, draft_id=draft_id, draft_name=draft_name, draft_dir=draft_dir,
+        duration_us=duration_us, materials_size_bytes=materials_size_bytes, now_us=now_us,
+    )
+
+
+def _guard_root_meta_path(root_meta_path: Path) -> dict[str, Any]:
+    """Refuse anything but a real, non-protected CapCut root_meta_info.json; return its JSON."""
+    root_meta_path = Path(root_meta_path)
+    if root_meta_path.name.lower() != ROOT_META_FILENAME:
+        raise PermissionError(
+            f"SAFETY GUARD: root_meta_path must point at {ROOT_META_FILENAME}, got '{root_meta_path.name}'."
+        )
+    if _is_link(root_meta_path) or _is_link(root_meta_path.parent):
+        raise PermissionError(f"SAFETY GUARD: {root_meta_path} is a symlink or junction; refusing to write.")
+    hit = _protected_ancestor(root_meta_path)
+    if hit is not None:
+        raise PermissionError(f"SAFETY GUARD: refusing to write into protected CapCut draft '{hit}' ({root_meta_path}).")
+    if not root_meta_path.is_file():
+        raise FileNotFoundError(f"CapCut root_meta_info.json not found at {root_meta_path}")
+
+    try:
+        data = json.loads(root_meta_path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:
+        raise ValueError(f"{root_meta_path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("all_draft_store"), list):
+        raise ValueError(
+            f"SAFETY GUARD: {root_meta_path} is not a CapCut root_meta_info.json (missing list 'all_draft_store')."
+        )
+    return data
+
+
+def _upsert_root_meta_entry(
+    root_meta_path: Path,
+    data: dict[str, Any],
+    bak_path: Path,
+    *,
+    draft_id: str,
+    draft_name: str,
+    draft_dir: Path,
+    duration_us: int,
+    materials_size_bytes: int,
+    now_us: int,
+) -> dict[str, Any]:
 
     fold_path_fwd = _fwd_path(draft_dir)
     root_path_fwd = _fwd_path(draft_dir.parent)
@@ -1519,9 +1565,7 @@ def _register_in_root_meta(
         store.insert(0, entry)
         data["draft_ids"] = int(data.get("draft_ids", len(store))) + 1
 
-    tmp_path = root_meta_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp_path, root_meta_path)
+    _atomic_write_text(root_meta_path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     return {
         "registered": True,
         "replaced": replaced,
@@ -1970,6 +2014,58 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def is_safe_timeline_id(tid: Any) -> bool:
+    """True when ``tid`` is a plain CapCut timeline id (no separators, dots or drive prefixes)."""
+    return isinstance(tid, str) and bool(SAFE_TIMELINE_ID_RE.match(tid))
+
+
+def _is_link(p: Path) -> bool:
+    """True for symlinks and (on Windows) directory junctions."""
+    try:
+        if p.is_symlink():
+            return True
+        is_junction = getattr(p, "is_junction", None)
+        if is_junction is not None:
+            return bool(is_junction())
+        isjunction = getattr(os.path, "isjunction", None)
+        return bool(isjunction(str(p))) if isjunction is not None else False
+    except OSError:
+        return False
+
+
+def _assert_safe_write_target(d_dir: Path, target: Path) -> None:
+    """Refuse writes that leave ``d_dir``, traverse a link, or touch a protected draft."""
+    root = d_dir.resolve()
+    if _is_link(d_dir):
+        raise PermissionError(f"SAFETY GUARD: draft folder {d_dir} is a symlink or junction; refusing to write.")
+    try:
+        rel = target.relative_to(d_dir)
+    except ValueError:
+        raise PermissionError(f"SAFETY GUARD: write target {target} is outside the draft folder {d_dir}.")
+    cur = d_dir
+    for part in rel.parts:
+        if part in ("", ".", ".."):
+            raise PermissionError(f"SAFETY GUARD: write target {target} contains a relative traversal segment.")
+        cur = cur / part
+        if _is_link(cur):
+            raise PermissionError(f"SAFETY GUARD: {cur} is a symlink or junction; refusing to write through it.")
+    resolved = target.resolve()
+    if not resolved.is_relative_to(root) or resolved == root:
+        raise PermissionError(f"SAFETY GUARD: write target {resolved} does not resolve under {root}.")
+    hit = _protected_ancestor(resolved)
+    if hit is not None:
+        raise PermissionError(f"SAFETY GUARD: refusing to write into protected CapCut draft '{hit}' ({resolved}).")
+
+
+def _is_bare_name(raw: str | Path) -> bool:
+    """True for a bare project name such as ``MyCut`` (no separators, not ``.``/``..``)."""
+    s = str(raw)
+    if not s or "/" in s or "\\" in s or s in (".", ".."):
+        return False
+    p = Path(s)
+    return not p.is_absolute() and not p.drive and len(p.parts) == 1
+
+
 def resolve_draft_paths(draft: str | Path) -> dict[str, Any]:
     """Locate root and ``Timelines/<main_timeline_id>/`` draft_content.json for a draft.
 
@@ -1977,7 +2073,7 @@ def resolve_draft_paths(draft: str | Path) -> dict[str, Any]:
     CapCut drafts folder.
     """
     raw = Path(draft)
-    if not raw.is_absolute() and len(raw.parts) == 1 and not raw.exists():
+    if _is_bare_name(draft) and not raw.exists():
         candidate = default_drafts_root() / raw
         if candidate.is_dir():
             raw = candidate
@@ -1992,17 +2088,24 @@ def resolve_draft_paths(draft: str | Path) -> dict[str, Any]:
     root_content = draft_dir / "draft_content.json"
     project = draft_dir / "Timelines" / "project.json"
     main_tid = ""
+    invalid_tid: str | None = None
     if project.is_file():
         try:
-            main_tid = str(_read_json(project).get("main_timeline_id") or "")
+            proj = _read_json(project)
+            raw_tid = proj.get("main_timeline_id") if isinstance(proj, dict) else None
+            main_tid = str(raw_tid or "")
         except (ValueError, OSError):
             main_tid = ""
+    if main_tid and not is_safe_timeline_id(main_tid):
+        invalid_tid = main_tid
+        main_tid = ""
     tl_content = draft_dir / "Timelines" / main_tid / "draft_content.json" if main_tid else None
     return {
         "draft_dir": draft_dir,
         "root_content": root_content,
         "timelines_project": project,
         "main_timeline_id": main_tid,
+        "invalid_main_timeline_id": invalid_tid,
         "timeline_content": tl_content,
     }
 
@@ -2027,16 +2130,28 @@ def save_draft_content(draft_dir: str | Path, content: dict[str, Any], *, touch_
     """Atomically write root + ``.bak`` + ``Timelines/<id>/`` + ``.bak`` and sync draft_meta_info."""
     info = resolve_draft_paths(draft_dir)
     d_dir: Path = info["draft_dir"]
+    if info.get("invalid_main_timeline_id") is not None:
+        raise ValueError(
+            f"SAFETY GUARD: Timelines/project.json main_timeline_id {info['invalid_main_timeline_id']!r} "
+            "is not a plain timeline id; refusing to write."
+        )
     tid = info["main_timeline_id"] or str(content.get("id") or "")
+    if tid and not is_safe_timeline_id(tid):
+        raise ValueError(f"SAFETY GUARD: timeline id {tid!r} is not a plain timeline id; refusing to write.")
+    hit = _protected_ancestor(d_dir)
+    if hit is not None:
+        raise PermissionError(f"SAFETY GUARD: refusing to write into protected CapCut draft '{hit}' ({d_dir}).")
     text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
     targets = [d_dir / "draft_content.json", d_dir / "draft_content.json.bak"]
     if tid:
         tl_dir = d_dir / "Timelines" / tid
         targets += [tl_dir / "draft_content.json", tl_dir / "draft_content.json.bak"]
+    meta_path = d_dir / "draft_meta_info.json"
+    for t in targets + [meta_path]:
+        _assert_safe_write_target(d_dir, t)
     for t in targets:
         _atomic_write_text(t, text)
     if touch_meta:
-        meta_path = d_dir / "draft_meta_info.json"
         if meta_path.is_file():
             try:
                 meta = _read_json(meta_path)
@@ -2097,6 +2212,23 @@ def read_generated_marker(draft_dir: str | Path) -> dict[str, Any]:
         return _read_json(p)
     except (ValueError, OSError):
         return {}
+
+
+def _prune_stale_timelines(draft_dir: Path, *, keep: str) -> list[str]:
+    """Remove Timelines/<other_id>/ folders left by a previous build of a generated draft."""
+    tl_root = Path(draft_dir) / "Timelines"
+    removed: list[str] = []
+    if not tl_root.is_dir() or _is_link(tl_root):
+        return removed
+    for child in tl_root.iterdir():
+        if child.name == keep or not is_safe_timeline_id(child.name):
+            continue
+        if _is_link(child):
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+            removed.append(child.name)
+    return removed
 
 
 def write_generated_marker(draft_dir: str | Path, data: dict[str, Any]) -> None:
@@ -2276,7 +2408,73 @@ def _kf_time_us(pt: Any) -> tuple[int, float, str | None]:
     raise ValueError(f"Unsupported keyframe point: {pt!r}")
 
 
-def scale_punch_track(punch: Any, base_scale: float, seg_duration_us: int, default_ms: float = 180.0) -> dict[str, Any] | None:
+def keyframe_window(seg: dict[str, Any]) -> tuple[int, int]:
+    """Valid time_offset window for a segment's common_keyframes.
+
+    CapCut 9.2.8 stores keyframes on media segments (those with source_timerange) in
+    source microseconds [src.start, src.start + src.duration]; free segments (text) use
+    [0, target_timerange.duration].
+    """
+    src = seg.get("source_timerange")
+    if isinstance(src, dict):
+        lo = int(src.get("start", 0) or 0)
+        return lo, lo + int(src.get("duration", 0) or 0)
+    return 0, _seg_dur(seg)
+
+
+def target_to_keyframe_us(
+    t_target_us: int,
+    *,
+    source_start_us: int | None = None,
+    source_duration_us: int | None = None,
+    speed: float = 1.0,
+) -> int:
+    """Map a segment-relative target time to CapCut's keyframe time_offset space."""
+    if source_start_us is None:
+        return int(t_target_us)
+    off = int(source_start_us) + int(round(float(t_target_us) * float(speed or 1.0)))
+    hi = int(source_start_us) + int(source_duration_us) if source_duration_us is not None else off
+    return max(int(source_start_us), min(hi, off))
+
+
+def _remap_keyframe_track(
+    track: dict[str, Any] | None,
+    *,
+    source_start_us: int | None,
+    source_duration_us: int | None,
+    speed: float,
+) -> dict[str, Any] | None:
+    if track is None or source_start_us is None:
+        return track
+    out: list[dict[str, Any]] = []
+    for kf in track["keyframe_list"]:
+        kf["time_offset"] = target_to_keyframe_us(
+            int(kf["time_offset"]), source_start_us=source_start_us,
+            source_duration_us=source_duration_us, speed=speed,
+        )
+        if out and out[-1]["time_offset"] == kf["time_offset"]:
+            out[-1] = kf
+        else:
+            out.append(kf)
+    track["keyframe_list"] = out
+    return track
+
+
+def scale_punch_track(
+    punch: Any,
+    base_scale: float,
+    seg_duration_us: int,
+    default_ms: float = 180.0,
+    *,
+    source_start_us: int | None = None,
+    source_duration_us: int | None = None,
+    speed: float = 1.0,
+) -> dict[str, Any] | None:
+    """Scale punch-in over the first duration_ms of the segment.
+
+    Pass source_start_us (and speed) for media segments so the keyframes land in
+    CapCut's source time space.
+    """
     if not punch:
         return None
     if isinstance(punch, bool):
@@ -2288,10 +2486,13 @@ def scale_punch_track(punch: Any, base_scale: float, seg_duration_us: int, defau
     dur = min(int(seg_duration_us), int(round(float(cfg.get("duration_ms", default_ms)) * 1000.0)))
     if dur <= 0:
         return None
-    return _make_keyframe_track(
+    track = _make_keyframe_track(
         "KFTypeScaleX",
         [(0, round(base_scale * float(cfg.get("from", 1.06)), 6)), (dur, round(base_scale * float(cfg.get("to", 1.0)), 6))],
         curve=str(cfg.get("curve", "Line")),
+    )
+    return _remap_keyframe_track(
+        track, source_start_us=source_start_us, source_duration_us=source_duration_us, speed=speed
     )
 
 
@@ -2301,6 +2502,9 @@ def build_keyframes(
     seg_duration_us: int,
     base_scale: float = 1.0,
     warnings: list[str] | None = None,
+    source_start_us: int | None = None,
+    source_duration_us: int | None = None,
+    speed: float = 1.0,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Build ``common_keyframes`` from a spec; returns (tracks, uniform_scale_on).
 
@@ -2309,7 +2513,9 @@ def build_keyframes(
     Pair points are ``[t_seconds, value]`` relative to segment start. Dict points accept
     ``t_us``/``t_ms``/``t_s`` plus ``value`` (or ``db`` for volume). Scale values are
     multipliers of the clip base scale unless ``absolute`` is true; ``volume_db`` values are
-    converted from decibels to CapCut linear amplitude.
+    converted from decibels to CapCut linear amplitude. When source_start_us is given
+    (media segments) the times are mapped into CapCut's source keyframe space
+    source_start_us + t * speed.
     """
     warnings = warnings if warnings is not None else []
     if not spec:
@@ -2349,6 +2555,7 @@ def build_keyframes(
         for kf in track["keyframe_list"]:
             curve = curves.get(int(kf["time_offset"]), curve_default)
             kf["curveType"] = curve if curve in KEYFRAME_CURVES else "Line"
+        _remap_keyframe_track(track, source_start_us=source_start_us, source_duration_us=source_duration_us, speed=speed)
         out.append(track)
         props.add(prop)
     uniform = not ("KFTypeScaleY" in props)
@@ -2361,6 +2568,9 @@ def ducking_keyframes(
     seg_start_us: int,
     seg_duration_us: int,
     base_volume: float,
+    source_start_us: int | None = None,
+    source_duration_us: int | None = None,
+    speed: float = 1.0,
 ) -> dict[str, Any] | None:
     """KFTypeVolume ramps that dip the segment under voiceover windows (timeline seconds)."""
     if not ducks:
@@ -2377,7 +2587,10 @@ def ducking_keyframes(
                 continue
             pts[t] = v
     pts.setdefault(int(seg_duration_us), base_volume)
-    return _make_keyframe_track("KFTypeVolume", [(t, round(v, 6)) for t, v in sorted(pts.items())])
+    track = _make_keyframe_track("KFTypeVolume", [(t, round(v, 6)) for t, v in sorted(pts.items())])
+    return _remap_keyframe_track(
+        track, source_start_us=source_start_us, source_duration_us=source_duration_us, speed=speed
+    )
 
 
 def wire_transitions(
@@ -2437,15 +2650,38 @@ def _first_present(raw: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
-def _normalize_visual_clips(clips: list[dict[str, Any]], *, base_dir: Path, default_fit: str) -> list[dict[str, Any]]:
+def _source_start_from_raw(raw: dict[str, Any]) -> int:
+    """Source in-point from source_start_us/source_start_s/trim_in_ms/trim_in_s."""
+    source_start_us = _to_us(raw, "source_start_us", "source_start_s", "trim_in_ms", default=0)
+    if raw.get("trim_in_s") is not None:
+        source_start_us = int(round(float(raw["trim_in_s"]) * US_PER_SEC))
+    if source_start_us < 0:
+        raise ValueError(f"Negative source in-point {source_start_us}us on clip {raw.get('path')!r}")
+    return source_start_us
+
+
+def _normalize_visual_clips(
+    clips: list[dict[str, Any]],
+    *,
+    base_dir: Path,
+    default_fit: str,
+    warnings: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    warnings = warnings if warnings is not None else []
     normalized: list[dict[str, Any]] = []
     cursor_us = 0
     for idx, raw in enumerate(clips):
         src_path = _resolve_media_path(str(raw["path"]), base_dir)
         probe = probe_media(src_path, raw)
-        source_start_us = _to_us(raw, "source_start_us", "source_start_s", "trim_in_ms", default=0)
-        if "trim_in_s" in raw:
-            source_start_us = int(round(float(raw["trim_in_s"]) * US_PER_SEC))
+        if probe.get("kind") not in ("video", "photo"):
+            raise ValueError(
+                f"Clip {idx} ({src_path.name}) is {probe.get('kind')!r} media; visual tracks need a video or photo."
+            )
+        source_start_us = _source_start_from_raw(raw)
+        if probe["kind"] == "video" and source_start_us >= int(probe["duration_us"]):
+            raise ValueError(
+                f"Clip {idx} ({src_path.name}) in-point {source_start_us}us is at or past media end {probe['duration_us']}us."
+            )
         dkey_us = _first_present(raw, "target_duration_us", "duration_us")
         dkey_s = _first_present(raw, "target_duration_s", "duration_s")
         if dkey_us or dkey_s:
@@ -2463,7 +2699,12 @@ def _normalize_visual_clips(clips: list[dict[str, Any]], *, base_dir: Path, defa
         source_dur_us = _to_us(raw, "source_duration_us", "source_duration_s", default=int(round(dur_us * speed)))
         if probe["kind"] == "video" and source_start_us + source_dur_us > probe["duration_us"]:
             source_dur_us = max(1, probe["duration_us"] - source_start_us)
-            dur_us = max(1, int(round(source_dur_us / speed)))
+            new_dur = max(1, int(round(source_dur_us / speed)))
+            if new_dur != dur_us:
+                warnings.append(
+                    f"Clip {idx} ({src_path.name}) duration clamped from {dur_us}us to {new_dur}us at media end."
+                )
+            dur_us = new_dur
         skey_us = _first_present(raw, "target_start_us", "start_us")
         skey_s = _first_present(raw, "target_start_s", "start_s")
         if skey_us or skey_s:
@@ -2646,11 +2887,14 @@ def compile_draft(
 
     spec, base_dir = _load_timeline_spec(timeline_spec)
     out_path = Path(out_dir)
-    if not out_path.is_absolute() and len(out_path.parts) == 1:
+    if _is_bare_name(out_dir):
         out_path = Path(drafts_root if drafts_root is not None else default_drafts_root()) / out_path
     out_path = out_path.resolve()
     guard_output_draft_dir(out_path)
+    if register_root_meta:
+        _guard_root_meta_path(Path(root_meta_path) if root_meta_path else default_root_meta_path())
     warnings: list[str] = []
+    prior_marker = read_generated_marker(out_path) if (out_path / GENERATED_MARKER).is_file() else {}
 
     project_name = str(spec.get("name") or out_path.name)
     canvas = spec.get("canvas", {}) or {}
@@ -2676,8 +2920,12 @@ def compile_draft(
         (resources_dir / sub).mkdir(parents=True, exist_ok=True)
     (out_path / "Timelines").mkdir(parents=True, exist_ok=True)
 
-    draft_id = _capcut_uuid()
-    timeline_id = _capcut_uuid()
+    # Rebuilds of a generated draft keep their ids so CapCut's root_meta entry and any
+    # open project references stay valid.
+    prior_draft_id = str(prior_marker.get("draft_id") or "")
+    prior_timeline_id = str(prior_marker.get("timeline_id") or "")
+    draft_id = prior_draft_id if is_safe_timeline_id(prior_draft_id) else _capcut_uuid()
+    timeline_id = prior_timeline_id if is_safe_timeline_id(prior_timeline_id) else _capcut_uuid()
     draft = _make_base_draft_content(timeline_id, project_name, width, height, fps, ratio)
     materials = draft["materials"]
 
@@ -2758,15 +3006,21 @@ def compile_draft(
         else:
             base_scale = 1.0
         raw = clip["raw"]
+        kf_space = {
+            "source_start_us": clip["source_start_us"],
+            "source_duration_us": clip["source_duration_us"],
+            "speed": clip["speed"],
+        }
         kfs, uniform = build_keyframes(
-            raw.get("keyframes"), seg_duration_us=clip["target_duration_us"], base_scale=base_scale, warnings=warnings
+            raw.get("keyframes"), seg_duration_us=clip["target_duration_us"], base_scale=base_scale,
+            warnings=warnings, **kf_space,
         )
         punch = raw.get("scale_punch")
         if punch:
             if any(k["property_type"] == "KFTypeScaleX" for k in kfs):
                 warnings.append(f"Clip {clip['index']}: explicit KFTypeScaleX keyframes override scale_punch.")
             else:
-                trk = scale_punch_track(punch, base_scale, clip["target_duration_us"])
+                trk = scale_punch_track(punch, base_scale, clip["target_duration_us"], **kf_space)
                 if trk:
                     kfs.append(trk)
         counts["keyframe_tracks"] += len(kfs)
@@ -2799,7 +3053,7 @@ def compile_draft(
 
     plan = _plan_tracks(spec)
     main_plan = next((t for t in plan if t["kind"] == "main"), {"clips": [], "muted": False, "hidden": False, "name": ""})
-    main_clips = _normalize_visual_clips(main_plan["clips"], base_dir=base_dir, default_fit="cover")
+    main_clips = _normalize_visual_clips(main_plan["clips"], base_dir=base_dir, default_fit="cover", warnings=warnings)
     main_attr = track_attribute(muted=main_plan["muted"], hidden=main_plan["hidden"])
     main_track = _new_track("video", TRACK_FLAG_MAIN, name=main_plan["name"], muted=main_plan["muted"], hidden=main_plan["hidden"])
     for clip in main_clips:
@@ -2820,7 +3074,7 @@ def compile_draft(
 
     # Overlay / B-roll lanes (flag=2)
     for tp in [t for t in plan if t["kind"] == "overlay"]:
-        ov_clips = _normalize_visual_clips(tp["clips"], base_dir=base_dir, default_fit="contain")
+        ov_clips = _normalize_visual_clips(tp["clips"], base_dir=base_dir, default_fit="contain", warnings=warnings)
         attr = track_attribute(muted=tp["muted"], hidden=tp["hidden"])
         for lane_idx, lane in enumerate(_pack_lanes(ov_clips, "target_start_us", "target_duration_us")):
             tr = _new_track("video", TRACK_FLAG_OVERLAY, name=tp["name"], muted=tp["muted"], hidden=tp["hidden"])
@@ -2927,7 +3181,11 @@ def compile_draft(
         for raw in tp["clips"]:
             src_path = _resolve_media_path(str(raw["path"]), base_dir)
             probe = probe_media(src_path, raw)
-            src_start = _to_us(raw, "source_start_us", "source_start_s", default=0)
+            src_start = _source_start_from_raw(raw)
+            if src_start >= int(probe["duration_us"]):
+                raise ValueError(
+                    f"Audio clip {src_path.name} in-point {src_start}us is at or past media end {probe['duration_us']}us."
+                )
             t_start = _to_us(
                 raw,
                 "target_start_us" if "target_start_us" in raw else "start_us",
@@ -2944,6 +3202,10 @@ def compile_draft(
                 dur = min(probe["duration_us"] - src_start, visual_end - t_start)
             else:
                 dur = probe["duration_us"] - src_start
+            if dur > probe["duration_us"] - src_start:
+                warnings.append(
+                    f"Audio clip {src_path.name} duration clamped from {dur}us to {probe['duration_us'] - src_start}us at media end."
+                )
             dur = max(1, min(dur, probe["duration_us"] - src_start))
             seg_beats_src = raw.get("beat_map_path") or raw.get("user_beats_us") or raw.get("beats_us")
             if raw.get("beats_s") is not None:
@@ -2985,10 +3247,17 @@ def compile_draft(
                     materials, user_beats_us=item["user_beats_us"],
                     fade_in_us=item["fade_in_us"], fade_out_us=item["fade_out_us"],
                 )
-                kfs, _ = build_keyframes(item["raw"].get("keyframes"), seg_duration_us=item["duration_us"], warnings=warnings)
+                kf_space = {
+                    "source_start_us": item["source_start_us"],
+                    "source_duration_us": item["duration_us"],
+                    "speed": 1.0,
+                }
+                kfs, _ = build_keyframes(
+                    item["raw"].get("keyframes"), seg_duration_us=item["duration_us"], warnings=warnings, **kf_space
+                )
                 duck = ducking_keyframes(
                     item["raw"].get("duck") or [], seg_start_us=item["target_start_us"],
-                    seg_duration_us=item["duration_us"], base_volume=item["volume"],
+                    seg_duration_us=item["duration_us"], base_volume=item["volume"], **kf_space,
                 )
                 if duck is not None:
                     kfs = [k for k in kfs if k["property_type"] != "KFTypeVolume"] + [duck]
@@ -3027,6 +3296,9 @@ def compile_draft(
         first_visual_file=first_visual,
     )
     save_draft_content(out_path, draft, touch_meta=False)
+    pruned = _prune_stale_timelines(out_path, keep=timeline_id) if prior_marker else []
+    if pruned:
+        warnings.append(f"Removed stale timeline folders from a previous build: {pruned}")
     write_generated_marker(
         out_path,
         {
@@ -3094,10 +3366,29 @@ build_draft = compile_draft
 # ---------------------------------------------------------------------------
 
 def resolve_media_path(raw_path: str, draft_dir: Path) -> Path:
+    """Expand ``##_draftpath_placeholder_*_##`` paths; raise ``ValueError`` if they escape ``draft_dir``."""
     m = PLACEHOLDER_RE.match(raw_path or "")
     if m:
-        return Path(draft_dir) / m.group(1)
+        base = Path(draft_dir).resolve()
+        resolved = (base / m.group(1)).resolve()
+        if not resolved.is_relative_to(base):
+            raise ValueError(f"Draft placeholder path {raw_path!r} escapes the draft folder {base}.")
+        return resolved
     return Path(raw_path)
+
+
+def _display_media_path(raw_path: str, draft_dir: Path) -> str:
+    try:
+        return str(resolve_media_path(raw_path, draft_dir))
+    except ValueError:
+        return ""
+
+
+def _media_exists(raw_path: str, draft_dir: Path) -> bool:
+    try:
+        return resolve_media_path(raw_path, draft_dir).is_file()
+    except (ValueError, OSError):
+        return False
 
 
 def _track_role(tr: dict[str, Any], is_main: bool) -> str:
@@ -3176,10 +3467,10 @@ def inspect_draft(draft_dir: str | Path) -> dict[str, Any]:
                      "start_s": round(_seg_start(seg) / US_PER_SEC, 6), "duration_s": round(_seg_dur(seg) / US_PER_SEC, 6)}
                 )
 
-    for bucket in ("videos", "audios"):
+    for bucket in ("videos", "audios", "images"):
         for m in (content.get("materials") or {}).get(bucket, []):
             p = m.get("path", "")
-            if p and not resolve_media_path(p, d_dir).is_file():
+            if p and not _media_exists(p, d_dir):
                 missing_media.append(p)
 
     statements_by_range: dict[tuple[int, int], str] = {}
@@ -3201,7 +3492,7 @@ def inspect_draft(draft_dir: str | Path) -> dict[str, Any]:
                 "scene_id": scene_id(i),
                 "segment_id": seg.get("id"),
                 "material_id": seg.get("material_id"),
-                "path": str(resolve_media_path(mat.get("path", ""), d_dir)) if mat else "",
+                "path": _display_media_path(mat.get("path", ""), d_dir) if mat else "",
                 "kind": mat.get("type") if mat else None,
                 "start_s": round(_seg_start(seg) / US_PER_SEC, 6),
                 "duration_s": round(_seg_dur(seg) / US_PER_SEC, 6),
@@ -3258,80 +3549,15 @@ def inspect_draft(draft_dir: str | Path) -> dict[str, Any]:
 # validate_draft
 # ---------------------------------------------------------------------------
 
-def validate_draft(
-    draft_dir: str | Path,
+def _validate_content_body(
+    dc: dict[str, Any],
+    d_dir: Path,
+    errors: list[str],
+    warnings: list[str],
     *,
-    reference_schema_path: str | Path | None = None,
-    require_timelines: bool = True,
+    strict_keyframes: bool,
 ) -> dict[str, Any]:
-    """Strict validator; a compiled draft must report ``error_count == 0``."""
-    d_dir = resolve_draft_paths(draft_dir)["draft_dir"]
-    dc_path = d_dir / "draft_content.json"
-    dm_path = d_dir / "draft_meta_info.json"
-    errors: list[str] = []
-    warnings: list[str] = []
-    if not dc_path.is_file():
-        return {"ok": False, "draft_dir": str(d_dir), "error_count": 1, "warning_count": 0,
-                "errors": [f"Missing draft_content.json at {dc_path}"], "warnings": []}
-    if not dm_path.is_file():
-        errors.append(f"Missing draft_meta_info.json at {dm_path}")
-    try:
-        dc = _read_json(dc_path)
-    except ValueError as exc:
-        return {"ok": False, "draft_dir": str(d_dir), "error_count": 1, "warning_count": 0,
-                "errors": [f"draft_content.json is not valid JSON: {exc}"], "warnings": []}
-    dm = _read_json(dm_path) if dm_path.is_file() else {}
-
-    if dc.get("version") != CAPCUT_SCHEMA_VERSION:
-        errors.append(f"version={dc.get('version')} != expected {CAPCUT_SCHEMA_VERSION}")
-    if dc.get("new_version") != CAPCUT_NEW_VERSION:
-        errors.append(f"new_version={dc.get('new_version')} != expected {CAPCUT_NEW_VERSION}")
-    if not (dc_path.with_name("draft_content.json.bak")).is_file():
-        warnings.append("Missing root draft_content.json.bak")
-
-    timelines_ok = False
-    tl_project_path = d_dir / "Timelines" / "project.json"
-    if require_timelines:
-        if not tl_project_path.is_file():
-            errors.append(f"Missing CapCut 9.2.8 Timelines/project.json at {tl_project_path}")
-        else:
-            try:
-                tl_proj = _read_json(tl_project_path)
-                main_tid = str(tl_proj.get("main_timeline_id") or "")
-                tl_dc_path = d_dir / "Timelines" / main_tid / "draft_content.json"
-                if not main_tid:
-                    errors.append("Timelines/project.json missing main_timeline_id")
-                elif not tl_dc_path.is_file():
-                    errors.append(f"Missing Timelines/{main_tid}/draft_content.json")
-                elif dc.get("id") and main_tid != dc.get("id"):
-                    errors.append(f"Timelines main_timeline_id ({main_tid}) != draft_content.id ({dc.get('id')})")
-                elif _read_json(tl_dc_path) != dc:
-                    errors.append(f"Timelines/{main_tid}/draft_content.json is out of sync with root draft_content.json")
-                else:
-                    timelines_ok = True
-                    if not tl_dc_path.with_name("draft_content.json.bak").is_file():
-                        warnings.append(f"Missing Timelines/{main_tid}/draft_content.json.bak")
-            except ValueError as exc:
-                errors.append(f"Invalid Timelines JSON: {exc}")
-
-    if reference_schema_path:
-        ref = _read_json(Path(reference_schema_path))
-        missing_top = sorted(set(ref.keys()) - set(dc.keys()))
-        if missing_top:
-            errors.append(f"Missing top-level keys vs reference: {missing_top}")
-        missing_b = sorted(set((ref.get("materials") or {}).keys()) - set((dc.get("materials") or {}).keys()))
-        if missing_b:
-            errors.append(f"Missing materials.* buckets vs reference: {missing_b}")
-        ref_seg = next((rt["segments"][0] for rt in ref.get("tracks", []) if rt.get("segments")), None)
-        if ref_seg:
-            ref_keys = set(ref_seg.keys())
-            for ti, tr in enumerate(dc.get("tracks", [])):
-                for si, seg in enumerate(tr.get("segments", [])):
-                    miss = sorted(ref_keys - set(seg.keys()))
-                    if miss:
-                        errors.append(f"Track[{ti}].seg[{si}] missing segment keys vs reference: {miss}")
-                        break
-
+    """Content-level checks shared by validate_draft and in-memory validate_content."""
     materials = dc.get("materials", {}) or {}
     missing_buckets = sorted(set(CAPCUT_928_MATERIAL_BUCKETS) - set(materials.keys()))
     if missing_buckets:
@@ -3345,24 +3571,26 @@ def validate_draft(
         for item in arr:
             if isinstance(item, dict) and "id" in item:
                 mid = item["id"]
-                if mid in mat_index and bucket != "material_animations":
+                if mid in mat_index:
                     errors.append(f"Duplicate material id {mid} in {bucket} and {mat_index[mid][0]}")
                 mat_index[mid] = (bucket, item)
 
-    for bucket in ("videos", "audios"):
+    for bucket in ("videos", "audios", "images"):
         for item in materials.get(bucket, []):
+            if not isinstance(item, dict):
+                continue
             p = item.get("path", "")
             if not p:
                 if bucket == "videos" and item.get("type") in ("video", "photo"):
                     errors.append(f"Empty path in materials.{bucket} id={item.get('id')}")
-            elif not resolve_media_path(p, d_dir).is_file():
+            elif not _media_exists(p, d_dir):
                 errors.append(f"Missing media file on disk ({bucket}): {p}")
             if "\\" in p:
                 warnings.append(f"Backslash in CapCut material path ({bucket}): {p}")
 
     for txt in materials.get("texts", []):
         fp = txt.get("font_path", "")
-        if fp and not resolve_media_path(fp, d_dir).is_file():
+        if fp and not _media_exists(fp, d_dir):
             errors.append(f"Missing font_path on text material {txt.get('id')}: {fp}")
         if not txt.get("force_apply_line_max_width", False):
             warnings.append(f"Text material {txt.get('id')} does not enable force_apply_line_max_width")
@@ -3423,7 +3651,10 @@ def validate_draft(
                 errors.append(f"Track[{ti}] seg {sid} invalid target_timerange {t_range}")
             s_range = seg.get("source_timerange")
             if s_range is not None:
-                if int(s_range.get("start", -1)) < 0 or int(s_range.get("duration", -1)) <= 0:
+                if not isinstance(s_range, dict):
+                    errors.append(f"Track[{ti}] seg {sid} invalid source_timerange {s_range}")
+                    s_range = None
+                elif int(s_range.get("start", -1)) < 0 or int(s_range.get("duration", -1)) <= 0:
                     errors.append(f"Track[{ti}] seg {sid} invalid source_timerange {s_range}")
             elif tr.get("type") != "text":
                 errors.append(f"Track[{ti}] seg {sid} missing source_timerange on non-text track")
@@ -3457,13 +3688,21 @@ def validate_draft(
                     errors.append(f"Track[{ti}] seg {sid} keyframe has invalid property_type '{prop}'")
                 elif prop not in KEYFRAME_PROPERTY_TYPES:
                     warnings.append(f"Track[{ti}] seg {sid} keyframe property {prop} is outside the verified core set")
+                kf_lo, kf_hi = keyframe_window(seg)
                 last_t = -1
                 for pt in kf.get("keyframe_list", []):
                     off = int(pt.get("time_offset", -1))
-                    if off < 0 or off > t_dur or off <= last_t:
+                    if off < 0 or off <= last_t:
                         errors.append(
-                            f"Track[{ti}] seg {sid} keyframe {prop} out-of-range/non-monotonic time_offset={off} (dur={t_dur})"
+                            f"Track[{ti}] seg {sid} keyframe {prop} out-of-range/non-monotonic time_offset={off} "
+                            f"(window={kf_lo}..{kf_hi})"
                         )
+                    elif off < kf_lo or off > kf_hi:
+                        msg = (
+                            f"Track[{ti}] seg {sid} keyframe {prop} time_offset={off} outside the "
+                            f"{'source' if s_range is not None else 'segment'} window {kf_lo}..{kf_hi}"
+                        )
+                        (errors if strict_keyframes else warnings).append(msg)
                     vals = pt.get("values")
                     if not isinstance(vals, list) or not vals or not all(isinstance(v, (int, float)) for v in vals):
                         errors.append(f"Track[{ti}] seg {sid} keyframe {prop} has non-numeric values {vals}")
@@ -3471,6 +3710,102 @@ def validate_draft(
 
     if int(dc.get("duration", -1)) != computed_max_end:
         errors.append(f"draft_content.duration ({dc.get('duration')}) != computed max segment end ({computed_max_end})")
+    return {"duration_us": computed_max_end, "segments": total_segments, "broken_refs": broken_refs,
+            "overlaps": overlaps, "user_beat_markers": total_user_beats}
+
+
+def validate_content(content: dict[str, Any], draft_dir: str | Path, *, strict_keyframes: bool = True) -> dict[str, Any]:
+    """Validate an in-memory draft_content (used before any write so failed edits never touch disk)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if content.get("version") != CAPCUT_SCHEMA_VERSION:
+        errors.append(f"version={content.get('version')} != expected {CAPCUT_SCHEMA_VERSION}")
+    stats = _validate_content_body(content, Path(draft_dir), errors, warnings, strict_keyframes=strict_keyframes)
+    return {"ok": not errors, "error_count": len(errors), "warning_count": len(warnings),
+            "errors": errors, "warnings": warnings, **stats}
+
+
+def validate_draft(
+    draft_dir: str | Path,
+    *,
+    reference_schema_path: str | Path | None = None,
+    require_timelines: bool = True,
+) -> dict[str, Any]:
+    """Strict validator; a compiled draft must report ``error_count == 0``."""
+    d_dir = resolve_draft_paths(draft_dir)["draft_dir"]
+    dc_path = d_dir / "draft_content.json"
+    dm_path = d_dir / "draft_meta_info.json"
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not dc_path.is_file():
+        return {"ok": False, "draft_dir": str(d_dir), "error_count": 1, "warning_count": 0,
+                "errors": [f"Missing draft_content.json at {dc_path}"], "warnings": []}
+    if not dm_path.is_file():
+        errors.append(f"Missing draft_meta_info.json at {dm_path}")
+    try:
+        dc = _read_json(dc_path)
+    except ValueError as exc:
+        return {"ok": False, "draft_dir": str(d_dir), "error_count": 1, "warning_count": 0,
+                "errors": [f"draft_content.json is not valid JSON: {exc}"], "warnings": []}
+    dm = _read_json(dm_path) if dm_path.is_file() else {}
+
+    if dc.get("version") != CAPCUT_SCHEMA_VERSION:
+        errors.append(f"version={dc.get('version')} != expected {CAPCUT_SCHEMA_VERSION}")
+    if dc.get("new_version") != CAPCUT_NEW_VERSION:
+        errors.append(f"new_version={dc.get('new_version')} != expected {CAPCUT_NEW_VERSION}")
+    if not (dc_path.with_name("draft_content.json.bak")).is_file():
+        warnings.append("Missing root draft_content.json.bak")
+
+    timelines_ok = False
+    tl_project_path = d_dir / "Timelines" / "project.json"
+    if require_timelines:
+        if not tl_project_path.is_file():
+            errors.append(f"Missing CapCut 9.2.8 Timelines/project.json at {tl_project_path}")
+        else:
+            try:
+                tl_proj = _read_json(tl_project_path)
+                main_tid = str(tl_proj.get("main_timeline_id") or "")
+                tl_dc_path = d_dir / "Timelines" / (main_tid if is_safe_timeline_id(main_tid) else "_") / "draft_content.json"
+                if main_tid and not is_safe_timeline_id(main_tid):
+                    errors.append(f"Timelines/project.json main_timeline_id {main_tid!r} is not a plain timeline id")
+                elif not main_tid:
+                    errors.append("Timelines/project.json missing main_timeline_id")
+                elif not tl_dc_path.is_file():
+                    errors.append(f"Missing Timelines/{main_tid}/draft_content.json")
+                elif dc.get("id") and main_tid != dc.get("id"):
+                    errors.append(f"Timelines main_timeline_id ({main_tid}) != draft_content.id ({dc.get('id')})")
+                elif _read_json(tl_dc_path) != dc:
+                    errors.append(f"Timelines/{main_tid}/draft_content.json is out of sync with root draft_content.json")
+                else:
+                    timelines_ok = True
+                    if not tl_dc_path.with_name("draft_content.json.bak").is_file():
+                        warnings.append(f"Missing Timelines/{main_tid}/draft_content.json.bak")
+            except ValueError as exc:
+                errors.append(f"Invalid Timelines JSON: {exc}")
+
+    if reference_schema_path:
+        ref = _read_json(Path(reference_schema_path))
+        missing_top = sorted(set(ref.keys()) - set(dc.keys()))
+        if missing_top:
+            errors.append(f"Missing top-level keys vs reference: {missing_top}")
+        missing_b = sorted(set((ref.get("materials") or {}).keys()) - set((dc.get("materials") or {}).keys()))
+        if missing_b:
+            errors.append(f"Missing materials.* buckets vs reference: {missing_b}")
+        ref_seg = next((rt["segments"][0] for rt in ref.get("tracks", []) if rt.get("segments")), None)
+        if ref_seg:
+            ref_keys = set(ref_seg.keys())
+            for ti, tr in enumerate(dc.get("tracks", [])):
+                for si, seg in enumerate(tr.get("segments", [])):
+                    miss = sorted(ref_keys - set(seg.keys()))
+                    if miss:
+                        errors.append(f"Track[{ti}].seg[{si}] missing segment keys vs reference: {miss}")
+                        break
+
+    generated = (d_dir / GENERATED_MARKER).is_file()
+    stats = _validate_content_body(dc, d_dir, errors, warnings, strict_keyframes=generated)
+    computed_max_end = stats["duration_us"]
+    total_segments, broken_refs, overlaps = stats["segments"], stats["broken_refs"], stats["overlaps"]
+    total_user_beats = stats["user_beat_markers"]
     if dm and int(dm.get("tm_duration", -1)) != computed_max_end:
         errors.append(f"draft_meta_info.tm_duration ({dm.get('tm_duration')}) != computed max segment end ({computed_max_end})")
 

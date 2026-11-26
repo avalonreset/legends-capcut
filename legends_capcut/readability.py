@@ -12,8 +12,6 @@ import subprocess
 from pathlib import Path
 from typing import Any, Sequence
 
-import numpy as np
-
 US_PER_SEC = 1_000_000
 
 ABSORPTION_DENSITY_CLASSES = frozenset(
@@ -24,6 +22,7 @@ IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", 
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"})
 
 _DRAFTPATH_PLACEHOLDER_RE = re.compile(r"^##_draftpath_placeholder_[^#]+_##[\\/](.+)$")
+SAFE_TIMELINE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _SCENE_ID_TEXT_RE = re.compile(r"^S\d{2,4}$", re.IGNORECASE)
 
 
@@ -36,8 +35,15 @@ def resolve_draft_media_path(raw_path: str, base_dir: Path | None) -> Path:
     if match:
         rel = match.group(1).replace("\\", "/")
         if base_dir is not None:
-            return (base_dir / rel).resolve()
-        return Path(rel)
+            base = Path(base_dir).resolve()
+            resolved = (base / rel).resolve()
+            if not resolved.is_relative_to(base):
+                raise ValueError(f"Draft placeholder path {cleaned!r} escapes the draft folder {base}.")
+            return resolved
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise ValueError(f"Draft placeholder path {cleaned!r} escapes the draft folder.")
+        return rel_path
     p = Path(cleaned)
     if not p.is_absolute() and base_dir is not None:
         return (base_dir / p).resolve()
@@ -203,7 +209,9 @@ def _locate_draft_content_json(draft_path: Path) -> tuple[Path, Path]:
         timelines_proj = p / "Timelines" / "project.json"
         if timelines_proj.is_file():
             proj = json.loads(timelines_proj.read_text(encoding="utf-8-sig"))
-            main_id = proj.get("main_timeline_id")
+            main_id = proj.get("main_timeline_id") if isinstance(proj, dict) else None
+            if main_id and not SAFE_TIMELINE_ID_RE.match(str(main_id)):
+                raise ValueError(f"Timelines/project.json main_timeline_id {main_id!r} is not a plain timeline id.")
             if main_id:
                 tl_dc = p / "Timelines" / str(main_id) / "draft_content.json"
                 if tl_dc.is_file():
@@ -235,6 +243,31 @@ def _parse_capcut_text_content(raw_content: Any) -> str:
     return raw_content
 
 
+def _probe_default_duration_us(path: Path, src_start_us: int, speed: float) -> int:
+    """Timeline duration for a clip that omits duration_s (matches compile_draft)."""
+    from .draft import probe_media
+
+    try:
+        probe = probe_media(path)
+    except (OSError, ValueError, RuntimeError):
+        return 0
+    if probe.get("kind") == "photo":
+        return 3_000_000
+    return max(0, int(round((int(probe.get("duration_us", 0)) - int(src_start_us)) / (speed or 1.0))))
+
+
+MEDIA_SOURCE_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | frozenset(
+    {".wav", ".mp3", ".aac", ".m4a", ".flac", ".ogg", ".opus"}
+)
+
+
+def _reject_media_source(p: Path) -> None:
+    if p.suffix.lower() in MEDIA_SOURCE_EXTENSIONS:
+        raise ValueError(
+            f"{p.name} is a media file. Pass a CapCut draft folder, draft_content.json, or timeline_spec.json."
+        )
+
+
 def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any]:
     """Normalize either a ``timeline_spec.json`` or CapCut draft into a unified model."""
     base_dir: Path | None = None
@@ -242,6 +275,7 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
         data = source
     else:
         p = Path(source)
+        _reject_media_source(p)
         if p.is_dir():
             dc_path, base_dir = _locate_draft_content_json(p)
             data = json.loads(dc_path.read_text(encoding="utf-8-sig"))
@@ -303,7 +337,10 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
             mat_id = str(seg.get("material_id", ""))
             mat = videos_by_id.get(mat_id) or images_by_id.get(mat_id) or {}
             raw_path = str(mat.get("path", ""))
-            resolved = resolve_draft_media_path(raw_path, base_dir)
+            try:
+                resolved = resolve_draft_media_path(raw_path, base_dir)
+            except ValueError:
+                raw_path, resolved = "", Path("")
             mat_name = str(mat.get("material_name") or (resolved.stem if str(resolved) else f"shot_{idx}"))
             clip_stem = resolved.stem if str(resolved) else Path(mat_name).stem
             video_segments.append(
@@ -380,13 +417,42 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
             "ignored_review_cue_count": ignored_review_cues,
         }
 
-    # Case 2: timeline_spec.json format
-    raw_videos = data.get("video_track", data.get("videos", [])) or []
+    # Case 2: timeline_spec.json format (legacy per-kind keys or explicit tracks)
+    from .draft import STATEMENT_TRACK_NAME, _plan_tracks
+
+    plan = _plan_tracks(data)
+    raw_videos: list[Any] = []
+    raw_texts: list[tuple[Any, str]] = []
+    for tp in plan:
+        if tp["hidden"]:
+            continue
+        if tp["kind"] == "main" and not raw_videos:
+            raw_videos = list(tp["clips"])
+        elif tp["kind"] == "text":
+            if _is_review_burnin_track(tp["name"]):
+                continue
+            raw_texts.extend((raw_t, tp["name"]) for raw_t in tp["clips"])
     video_segments = []
+    statement_cues: list[dict[str, Any]] = []
     cursor_us = 0
     for idx, raw_v in enumerate(raw_videos, start=1):
         if not isinstance(raw_v, dict):
             continue
+        raw_path = str(raw_v.get("path", ""))
+        try:
+            resolved = resolve_draft_media_path(raw_path, base_dir) if raw_path else Path("")
+        except ValueError:
+            raw_path, resolved = "", Path("")
+        speed = float(raw_v.get("speed", 1.0) or 1.0)
+        src_start_us = _to_us(raw_v, "source_start_us", "source_start_s", default=0)
+        if raw_v.get("trim_in_ms") is not None:
+            src_start_us = int(round(float(raw_v["trim_in_ms"]) * 1000.0))
+        if raw_v.get("trim_in_s") is not None:
+            src_start_us = int(round(float(raw_v["trim_in_s"]) * US_PER_SEC))
+        has_duration = any(
+            raw_v.get(k) is not None
+            for k in ("target_duration_us", "target_duration_s", "duration_us", "duration_s")
+        )
         start_us = _to_us(
             raw_v,
             "target_start_us" if "target_start_us" in raw_v else "start_us",
@@ -399,13 +465,33 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
             "target_duration_s" if "target_duration_s" in raw_v else "duration_s",
             default=0,
         )
-        src_start_us = _to_us(raw_v, "source_start_us", "source_start_s", default=0)
-        src_dur_us = _to_us(raw_v, "source_duration_us", "source_duration_s", default=dur_us)
+        if not has_duration and raw_v.get("source_duration_us") is None and raw_v.get("source_duration_s") is None:
+            dur_us = _probe_default_duration_us(resolved, src_start_us, speed) if raw_path else 0
+        src_dur_us = _to_us(
+            raw_v, "source_duration_us", "source_duration_s", default=int(round(dur_us * speed))
+        )
+        if not has_duration and dur_us == 0 and src_dur_us > 0:
+            dur_us = int(round(src_dur_us / speed))
         end_us = start_us + dur_us
         cursor_us = max(cursor_us, end_us)
 
-        raw_path = str(raw_v.get("path", ""))
-        resolved = resolve_draft_media_path(raw_path, base_dir) if raw_path else Path("")
+        statement = raw_v.get("statement")
+        if statement:
+            sraw = statement if isinstance(statement, dict) else {"text": str(statement)}
+            if str(sraw.get("text", "")).strip():
+                statement_cues.append(
+                    {
+                        "cue_id": f"statement_S{idx:02d}",
+                        "text": str(sraw.get("text", "")),
+                        "start_us": start_us,
+                        "duration_us": dur_us,
+                        "style": "center_statement",
+                        "x": float(sraw.get("x", 0.0) or 0.0),
+                        "y": float(sraw["y"]) if sraw.get("y") is not None else 0.0,
+                        "track_name": STATEMENT_TRACK_NAME,
+                    }
+                )
+
         label = str(raw_v.get("label") or (resolved.stem if raw_path else f"shot_{idx}"))
         clip_name = resolved.stem if raw_path else label
         video_segments.append(
@@ -421,7 +507,7 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
                 "duration_us": dur_us,
                 "src_start_us": src_start_us,
                 "src_duration_us": src_dur_us,
-                "speed": float(raw_v.get("speed", 1.0) or 1.0),
+                "speed": speed,
                 "studio": str(raw_v.get("studio", "")).upper(),
                 "density": str(raw_v.get("density") or raw_v.get("visual_density") or ""),
                 "onscreen_text": str(raw_v.get("onscreen_text", "")),
@@ -430,14 +516,13 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
             }
         )
 
-    raw_texts = data.get("text_track", data.get("texts", [])) or []
     cues = []
     ignored_review_cues = 0
-    for idx, raw_t in enumerate(raw_texts, start=1):
+    for idx, (raw_t, plan_track_name) in enumerate(raw_texts, start=1):
         if not isinstance(raw_t, dict):
             continue
         text_str = str(raw_t.get("text", ""))
-        track_name = str(raw_t.get("track_name", ""))
+        track_name = str(raw_t.get("track_name", "") or plan_track_name)
         x_val = raw_t.get("x")
         y_val = raw_t.get("y")
         if _is_review_burnin_cue(text_str, track_name=track_name, x=x_val, y=y_val, meta=raw_t):
@@ -483,6 +568,8 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
             }
         )
 
+    cues.extend(statement_cues)
+    cues.sort(key=lambda c: (int(c["start_us"]), str(c["cue_id"])))
     return {
         "source_type": "timeline_spec",
         "project": str(data.get("name") or "Timeline"),
@@ -495,6 +582,44 @@ def extract_timeline_model(source: str | Path | dict[str, Any]) -> dict[str, Any
 
 
 def probe_clip_temporal_dynamics(
+    media_path: str | Path,
+    src_start_s: float,
+    duration_s: float,
+    *,
+    speed: float = 1.0,
+    sample_count: int = 10,
+    width: int = 160,
+    height: int = 90,
+    settle_mad_threshold: float = 0.6,
+    static_mad_threshold: float = 0.12,
+    content_complete_frac: float = 0.85,
+) -> dict[str, Any]:
+    """Measure reveal and static hold for ``duration_s`` of timeline time.
+
+    ``speed`` is the clip playback speed: the probe reads ``duration_s * speed`` seconds of
+    source starting at ``src_start_s`` and reports ``reveal_complete_s``,
+    ``trailing_static_s`` and ``timestamps_s`` back in timeline seconds.
+    """
+    spd = float(speed or 1.0)
+    if spd <= 0:
+        spd = 1.0
+    result = _probe_source_window(
+        media_path, src_start_s, max(0.0, float(duration_s)) * spd,
+        sample_count=sample_count, width=width, height=height,
+        settle_mad_threshold=settle_mad_threshold, static_mad_threshold=static_mad_threshold,
+        content_complete_frac=content_complete_frac,
+    )
+    if spd != 1.0 and result.get("probed") and not result.get("is_static_image"):
+        result["reveal_complete_s"] = round(float(result.get("reveal_complete_s", 0.0)) / spd, 3)
+        result["trailing_static_s"] = round(float(result.get("trailing_static_s", 0.0)) / spd, 3)
+        result["timestamps_s"] = [round(float(t) / spd, 3) for t in result.get("timestamps_s", [])]
+    elif spd != 1.0 and result.get("is_static_image"):
+        result["trailing_static_s"] = round(max(0.0, float(duration_s)), 3)
+    result["speed"] = spd
+    return result
+
+
+def _probe_source_window(
     media_path: str | Path,
     src_start_s: float,
     duration_s: float,
@@ -551,8 +676,25 @@ def probe_clip_temporal_dynamics(
     # Choose fps so ffmpeg emits ~n_samples evenly across [0, dur] including near end
     fps_val = max(0.25, float(n_samples - 1) / max(dur, 0.2))
     vf = f"fps=fps={fps_val:.6f}:start_time=0,scale={width}:{height}:flags=bilinear,format=gray"
+    try:
+        import numpy as np
+    except ImportError:
+        return {
+            "probed": False,
+            "is_static_image": False,
+            "sample_count": 0,
+            "timestamps_s": [],
+            "frame_mads": [],
+            "mean_mad": 0.0,
+            "max_mad": 0.0,
+            "reveal_complete_s": 0.0,
+            "trailing_static_s": 0.0,
+            "error": "numpy is not installed (pip install legends-capcut[vision])",
+        }
+
     cmd = [
         "ffmpeg",
+        "-nostdin",
         "-v",
         "error",
         "-ss",
@@ -574,6 +716,7 @@ def probe_clip_temporal_dynamics(
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
             shell=False,
@@ -847,7 +990,9 @@ def audit_readability(
         }
         media_path = str(seg.get("path", ""))
         if probe_reveal and media_path and Path(media_path).is_file():
-            probe = probe_clip_temporal_dynamics(media_path, src_start_s, dur_s)
+            probe = probe_clip_temporal_dynamics(
+                media_path, src_start_s, dur_s, speed=float(seg.get("speed", 1.0) or 1.0)
+            )
 
         reveal_complete_s = float(probe["reveal_complete_s"])
         trailing_static_s = float(probe["trailing_static_s"])

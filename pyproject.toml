@@ -15,8 +15,9 @@ keywords = ["capcut", "video-editing", "draft", "timeline", "beat-sync", "mcp", 
 
 [project.optional-dependencies]
 beats = ["numpy>=1.24", "scipy>=1.10", "Pillow>=10"]
-audio = ["soundfile>=0.12"]
-test = ["pytest>=8"]
+audio = ["soundfile>=0.12", "faster-whisper>=1.0"]
+vision = ["numpy>=1.24", "Pillow>=10"]
+test = ["pytest>=8", "numpy>=1.24", "Pillow>=10"]
 
 [project.scripts]
 legends-capcut = "legends_capcut.cli:main"

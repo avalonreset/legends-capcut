@@ -22,8 +22,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+try:  # Optional "vision" extra: import lazily so the package loads without it.
+    import numpy as np
+except ImportError:  # pragma: no cover - exercised only without numpy
+    np = None  # type: ignore[assignment]
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - exercised only without Pillow
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
 from legends_capcut.readability import (
     IMAGE_EXTENSIONS,
@@ -101,7 +107,31 @@ def _build_fracs(count: int, defaults: Sequence[float]) -> list[float]:
     return [round(0.96 * i / (n - 1), 3) for i in range(n)]
 
 
+def _require_vision() -> None:
+    missing = [name for name, mod in (("numpy", np), ("Pillow", Image)) if mod is None]
+    if missing:
+        raise RuntimeError(
+            "storyboard needs " + " and ".join(missing)
+            + " (pip install legends-capcut[vision])"
+        )
+
+
 def _extract_frame_image(
+    src_path: Path,
+    sample_s: float,
+    tw: int,
+    th: int,
+    tmp_dir: Path,
+    tag: str,
+) -> Image.Image:
+    """Return one thumbnail tile; ffmpeg or OS failures yield the dark fallback tile."""
+    try:
+        return _extract_frame_image_raw(src_path, sample_s, tw, th, tmp_dir, tag)
+    except (OSError, subprocess.SubprocessError):
+        return Image.new("RGB", (tw, th), (18, 18, 22))
+
+
+def _extract_frame_image_raw(
     src_path: Path,
     sample_s: float,
     tw: int,
@@ -129,6 +159,7 @@ def _extract_frame_image(
     out_frame = tmp_dir / f"{tag}.png"
     cmd = [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-v",
         "error",
@@ -142,7 +173,9 @@ def _extract_frame_image(
         f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black",
         str(out_frame),
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False, shell=False, timeout=30)
+    proc = subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False, shell=False, timeout=30
+    )
     if proc.returncode == 0 and out_frame.is_file():
         with Image.open(out_frame) as im:
             return im.convert("RGB")
@@ -150,6 +183,7 @@ def _extract_frame_image(
     # Fallback: seek near 0.0 if sample_s landed right past last packet
     fallback_cmd = [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-v",
         "error",
@@ -161,11 +195,21 @@ def _extract_frame_image(
         f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black",
         str(out_frame),
     ]
-    proc2 = subprocess.run(fallback_cmd, capture_output=True, check=False, shell=False, timeout=30)
+    proc2 = subprocess.run(
+        fallback_cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False, shell=False, timeout=30
+    )
     if proc2.returncode == 0 and out_frame.is_file():
         with Image.open(out_frame) as im:
             return im.convert("RGB")
     return Image.new("RGB", (tw, th), (18, 18, 22))
+
+
+def _source_sample_s(rec: dict[str, Any], elapsed_s: float) -> float:
+    """Map timeline-elapsed seconds into source seconds for a clip played at rec speed."""
+    speed = float(rec.get("speed", 1.0) or 1.0)
+    if speed <= 0:
+        speed = 1.0
+    return float(rec.get("src_start_s", 0.0)) + float(elapsed_s) * speed
 
 
 def _render_native_text_overlay(
@@ -273,6 +317,7 @@ def generate_perpetual_storyboard(
     Accepts either a ``timeline_spec.json`` (path or dict) or a compiled CapCut
     draft directory / ``draft_content.json``.
     """
+    _require_vision()
     model = extract_timeline_model(source)
     readability = audit_readability(source)
     shots_by_idx = {int(s["index"]): s for s in readability.get("shots", [])}
@@ -328,6 +373,7 @@ def generate_perpetual_storyboard(
                 "end_s": round(end_us / float(US_PER_SEC), 3),
                 "duration_s": round(dur_us / float(US_PER_SEC), 3),
                 "src_start_s": round(int(seg.get("src_start_us", 0)) / float(US_PER_SEC), 3),
+                "speed": float(seg.get("speed", 1.0) or 1.0),
                 "path": str(seg.get("path", "")),
                 "clip_name": str(seg.get("clip_name", scene_id)),
                 "label": str(seg.get("label", scene_id)),
@@ -399,7 +445,7 @@ def generate_perpetual_storyboard(
                 for f_i, frac in enumerate(scene_fracs):
                     elapsed_s = rec["duration_s"] * frac
                     wall_s = rec["start_s"] + elapsed_s
-                    sample_s = rec["src_start_s"] + elapsed_s
+                    sample_s = _source_sample_s(rec, elapsed_s)
                     tile_ts.append(round(wall_s, 3))
 
                     raw_tile = _extract_frame_image(
@@ -534,7 +580,7 @@ def generate_perpetual_storyboard(
                         ty0 = y0 + header_h
                         elapsed_s = rec["duration_s"] * frac
                         wall_s = rec["start_s"] + elapsed_s
-                        sample_s = rec["src_start_s"] + elapsed_s
+                        sample_s = _source_sample_s(rec, elapsed_s)
                         raw_tile = _extract_frame_image(
                             src_p,
                             sample_s,

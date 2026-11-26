@@ -228,6 +228,11 @@ def scan_local_effects(
                         "source": "app", "named_from": "folder",
                     }
                 )
+    if capcut_user_data is None and capcut_app_dir is None and drafts_root is None and harvest_names:
+        # A fresh default scan replaces the cached catalog so find_local_effect sees
+        # effects downloaded since the first lookup.
+        global _CATALOG_CACHE
+        _CATALOG_CACHE = catalog
     return catalog
 
 
@@ -353,16 +358,25 @@ def split_combo(combo: str) -> list[str]:
     return [p.strip().lower() for p in parts]
 
 
-def load_active_keymap(capcut_user_data: str | Path | None = None) -> dict[str, Any]:
+def load_active_keymap(
+    capcut_user_data: str | Path | None = None,
+    *,
+    config_dir: str | Path | None = None,
+    profile_override: str | None = None,
+) -> dict[str, Any]:
     """Resolve the shortcut map CapCut is actually using.
 
     Order: ``LEGENDS_CAPCUT_KEYMAP`` env (preset name), then ``Config/keymapSettings``
     ``currentKeymapIndex`` (0..2 map to Custom1..Custom3, 3 and 4 to the Final Cut Pro X and
     Premiere Pro presets), then ``Custom1``, then built-in factory defaults. Missing actions
-    always fall back per action to the factory binding.
+    always fall back per action to the factory binding. ``config_dir`` points straight at a
+    ``Config`` folder; ``profile_override`` names a preset and wins over the env var.
     """
-    ud = Path(capcut_user_data) if capcut_user_data else default_capcut_user_data()
-    cfg_dir = ud / "Config"
+    if config_dir is not None:
+        cfg_dir = Path(config_dir)
+    else:
+        ud = Path(capcut_user_data) if capcut_user_data else default_capcut_user_data()
+        cfg_dir = ud / "Config"
     shortcut_dir = cfg_dir / "Shortcut"
     presets: dict[str, Path] = {}
     if shortcut_dir.is_dir():
@@ -371,9 +385,14 @@ def load_active_keymap(capcut_user_data: str | Path | None = None) -> dict[str, 
 
     index = _read_keymap_index(cfg_dir)
     env_name = os.environ.get("LEGENDS_CAPCUT_KEYMAP", "").strip()
+    override = str(profile_override or "").strip()
+    if override.lower().endswith(".json"):
+        override = override[:-5]
     chosen: str | None = None
     resolution = "factory_defaults"
-    if env_name and env_name in presets:
+    if override and override in presets:
+        chosen, resolution = override, "profile_override"
+    elif env_name and env_name in presets:
         chosen, resolution = env_name, "env:LEGENDS_CAPCUT_KEYMAP"
     elif index is not None and 0 <= index < len(KEYMAP_PRESET_ORDER) and KEYMAP_PRESET_ORDER[index] in presets:
         chosen, resolution = KEYMAP_PRESET_ORDER[index], f"keymapSettings:currentKeymapIndex={index}"
@@ -408,6 +427,7 @@ def load_active_keymap(capcut_user_data: str | Path | None = None) -> dict[str, 
         "keymap": display_name,
         "keymap_index": index,
         "resolution": resolution,
+        "config_dir": _fwd(cfg_dir),
         "source_path": _fwd(presets[chosen]) if chosen else None,
         "available_presets": sorted(presets),
         "core": core,

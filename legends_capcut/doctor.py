@@ -68,6 +68,8 @@ def run_doctor(capcut_user_data: str | Path | None = None, capcut_app_dir: str |
         notes.append("CapCut Desktop not found: compile, inspect, validate and patch still work on any folder.")
     if not checks["beat_sync_dsp"]:
         notes.append('Beat sync needs numpy and scipy: pip install "legends-capcut[beats]".')
+    if not (deps["numpy"] and deps["PIL"]):
+        notes.append('Storyboard, readability probes and GUI capture need numpy and Pillow: pip install "legends-capcut[vision]".')
     if not checks["ffprobe"]:
         notes.append("ffprobe missing: video clips need width/height/media_duration_s hints in the spec; images and WAV are probed natively.")
     if not checks["bold_font"]:
@@ -96,9 +98,9 @@ def run_doctor(capcut_user_data: str | Path | None = None, capcut_app_dir: str |
             "compile": True,
             "inspect_validate_patch": True,
             "beat_sync": checks["beat_sync_dsp"],
-            "storyboard": siblings["storyboard"],
-            "readability": siblings["readability"],
-            "gui": siblings["gui"] and checks["capcut_installed"],
+            "storyboard": siblings["storyboard"] and deps["numpy"] and deps["PIL"],
+            "readability": siblings["readability"] and deps["numpy"],
+            "gui": siblings["gui"] and checks["capcut_installed"] and deps["numpy"] and deps["PIL"],
         },
         "notes": notes,
     }

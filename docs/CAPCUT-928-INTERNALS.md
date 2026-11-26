@@ -76,7 +76,7 @@ A transition lives in `materials.transitions` (`effect_id`, `resource_id`, `path
 
 ### Keyframes
 
-`segment.common_keyframes` is a list of property tracks. Each track has a `property_type` (`KFTypePositionX`, `KFTypePositionY`, `KFTypeScaleX`, `KFTypeScaleY`, `KFTypeRotation`, `KFTypeAlpha`, `KFTypeGlobalAlpha`, `KFTypeVolume`, ...) and `keyframe_list` entries with `time_offset` relative to the segment start, `values`, and `curveType` (`Line`, `Ease`, `FreeCurveInOut`, `FreeCurveLine`). Offsets must be increasing and inside the segment.
+`segment.common_keyframes` is a list of property tracks. Each track has a `property_type` (`KFTypePositionX`, `KFTypePositionY`, `KFTypeScaleX`, `KFTypeScaleY`, `KFTypeRotation`, `KFTypeAlpha`, `KFTypeGlobalAlpha`, `KFTypeVolume`, ...) and `keyframe_list` entries with `time_offset`, `values`, and `curveType` (`Line`, `Ease`, `FreeCurveInOut`, `FreeCurveLine`). Offsets must be increasing. For video, photo and audio segments `time_offset` is in source media time: it runs from `source_timerange.start` to `source_timerange.start + source_timerange.duration`, so a clip trimmed to start at 3 s keys its first frame at 3000000, and a 2x speed clip advances two source microseconds per timeline microsecond. Text and sticker segments have no source range and key from 0 to `target_timerange.duration`.
 
 Volume is linear: `10 ** (dB / 20)`.
 

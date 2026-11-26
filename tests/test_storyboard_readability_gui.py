@@ -714,3 +714,46 @@ def test_stitch_playback_filmstrip_handles_mixed_frame_dimensions(tmp_path: Path
     assert out_png.is_file()
 
 
+
+
+class _FakeUser32:
+    def __init__(self, iconic: int) -> None:
+        self.iconic = iconic
+        self.calls: list[tuple[str, Any]] = []
+
+    def IsIconic(self, h: Any) -> int:
+        self.calls.append(("IsIconic", h.value))
+        return self.iconic
+
+    def ShowWindow(self, h: Any, cmd: int) -> int:
+        self.calls.append(("ShowWindow", (h.value, cmd)))
+        return 1
+
+    def SetForegroundWindow(self, h: Any) -> int:
+        self.calls.append(("SetForegroundWindow", h.value))
+        return 1
+
+
+@pytest.mark.parametrize("iconic", [0, 1])
+def test_focus_window_restores_only_minimized_windows(monkeypatch: pytest.MonkeyPatch, iconic: int) -> None:
+    fake = _FakeUser32(iconic)
+    loaded: list[tuple[Any, ...]] = []
+
+    def fake_windll(name: str, *args: Any, **kwargs: Any) -> _FakeUser32:
+        loaded.append((name, kwargs.get("use_last_error")))
+        return fake
+
+    monkeypatch.setattr(gui.os, "name", "nt")
+    monkeypatch.setattr(gui.ctypes, "WinDLL", fake_windll, raising=False)
+
+    assert gui.focus_window(0x1234) is True
+    assert loaded == [("user32", True)]
+    names = [c[0] for c in fake.calls]
+    if iconic:
+        assert names == ["IsIconic", "ShowWindow", "SetForegroundWindow"]
+        assert fake.calls[1][1] == (0x1234, 9)
+    else:
+        # A maximized editor must never receive SW_RESTORE, which would un-maximize it.
+        assert names == ["IsIconic", "SetForegroundWindow"]
+        assert all(c[0] != "ShowWindow" for c in fake.calls)
+    assert fake.calls[-1] == ("SetForegroundWindow", 0x1234)

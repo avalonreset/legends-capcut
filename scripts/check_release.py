@@ -63,8 +63,9 @@ FORBIDDEN = [
     r"CREATE_NO_WINDOW",
     r"0x08000000",
     r"(?i)windowsHide\s*:\s*true",
-    r"(?i)-WindowStyle\s+Hidden",
-    r"(?i)-ExecutionPolicy\s+Bypass",
+    # Separators cover both command strings and split argv lists ("-ExecutionPolicy", "Bypass").
+    r"(?i)-WindowStyle[\s\"',]+Hidden",
+    r"(?i)-ExecutionPolicy[\s\"',]+Bypass",
     r"ctypes\.windll",
     r"(?i)CryptUnprotectData",
     r"(?i)GetAsyncKeyState",
@@ -89,6 +90,9 @@ AI_ATTRIBUTION = [
 FORBIDDEN_FILES = {".pem", ".key", ".p12", ".pfx", ".ps1", ".bat", ".cmd", ".vbs", ".ahk"}
 PNG_METADATA_CHUNKS = {"tEXt", "iTXt", "zTXt", "eXIf"}
 WEBP_METADATA_CHUNKS = {b"EXIF", b"XMP "}
+# Machine-specific drive paths (D: and up) must not be hardcoded in package code; CapCut and
+# sibling tools are discovered dynamically (globalSetting, env vars, PATH).
+DRIVE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[d-zD-Z]:(?:\\{1,2}|/)[A-Za-z0-9_.$-]")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 SEMVER_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 MODULE_COUNT_RE = re.compile(r"(?i)\b\d+\s+(modules|tools|capabilities|commands)\b")
@@ -303,6 +307,10 @@ def check(root: Path = ROOT) -> list[str]:
             for marker in INTERNAL_MARKERS + AI_ATTRIBUTION:
                 if re.search(marker, text):
                     errors.append(f"Internal marker or attribution ({marker}) must not ship: {rel}")
+        if rel.parts[0] == "legends_capcut" and path.suffix == ".py":
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if DRIVE_PATH_RE.search(line):
+                    errors.append(f"Hardcoded drive path in package code: {rel}:{lineno}")
         if "\u2014" in text or "\u2013" in text:
             errors.append(f"Disallowed em/en-dash: {rel}")
         if path.suffix == ".md":

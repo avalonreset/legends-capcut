@@ -47,6 +47,7 @@ def _probe_audio_ffprobe_optional(path: Path) -> dict[str, Any]:
                 "-show_streams",
                 str(path),
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=True,
@@ -130,6 +131,7 @@ def _load_audio_pcm_numpy(audio_path: Path) -> tuple[Any, Any, int]:
         subprocess.run(
             [
                 "ffmpeg",
+                "-nostdin",
                 "-y",
                 "-v",
                 "error",
@@ -143,6 +145,9 @@ def _load_audio_pcm_numpy(audio_path: Path) -> tuple[Any, Any, int]:
                 "pcm_s16le",
                 str(tmp_wav),
             ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=120,
             check=True,
         )
         return _read_wav_stdlib(tmp_wav)

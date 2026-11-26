@@ -1,15 +1,14 @@
 """Live CapCut Desktop 9.2.8 GUI operator via Legends Bridge (cua-driver).
 
-All subprocess calls use strict ``shell=False`` argv lists targeting
-``E:\\legends-shell-kit\\scripts\\shell.ps1`` with exact ``pid`` + ``window_id``
-scoping and dynamic keyboard shortcut resolution from CapCut's local
-``User Data\\Config\\keymapSettings`` + ``Shortcut\\*.json``.
+All subprocess calls use strict ``shell=False`` argv lists targeting the Legends Shell Kit
+``shell.ps1`` (discovered dynamically, see ``discover_shell_ps1``) with exact ``pid`` +
+``window_id`` scoping and dynamic keyboard shortcut resolution from CapCut's local
+``User Data/Config/keymapSettings`` + ``Shortcut/*.json`` (via ``effects.load_active_keymap``).
 """
 
 from __future__ import annotations
 
 import base64
-import configparser
 import ctypes
 import io
 import json
@@ -21,10 +20,53 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+try:  # Optional "vision" extra: import lazily so the package loads without it.
+    import numpy as np
+except ImportError:  # pragma: no cover - exercised only without numpy
+    np = None  # type: ignore[assignment]
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - exercised only without Pillow
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
-DEFAULT_SHELL_PS1 = Path(r"E:\legends-shell-kit\scripts\shell.ps1")
+SHELL_PS1_ENV = "LEGENDS_SHELL_PS1"
+HOME_WINDOW_MAX_WIDTH = 1600
+
+
+def _require_vision() -> None:
+    missing = [name for name, mod in (("numpy", np), ("Pillow", Image)) if mod is None]
+    if missing:
+        raise RuntimeError(
+            "this GUI capture needs " + " and ".join(missing)
+            + " (pip install legends-capcut[vision])"
+        )
+
+
+def discover_shell_ps1() -> Path | None:
+    """Locate the Legends Shell Kit ``shell.ps1`` without any machine-specific path.
+
+    Order: ``LEGENDS_SHELL_PS1`` env, ``legends-shell`` on PATH, a sibling
+    ``legends-shell-kit`` checkout next to this repo, then the CTO Legends home.
+    """
+    cands: list[Path] = []
+    env = os.environ.get(SHELL_PS1_ENV, "").strip()
+    if env:
+        cands.append(Path(env))
+    found = shutil.which("legends-shell")
+    if found:
+        fp = Path(found)
+        cands.append(fp if fp.suffix.lower() == ".ps1" else fp.with_name("shell.ps1"))
+    cands.append(Path(__file__).resolve().parents[2] / "legends-shell-kit" / "scripts" / "shell.ps1")
+    home = Path.home() / ".cto-legends"
+    cands.append(home / "legends-shell-kit" / "scripts" / "shell.ps1")
+    cands.append(home / "modules" / "legends-shell-kit" / "scripts" / "shell.ps1")
+    for cand in cands:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
 
 # CapCut Desktop 9.2.8 Editor normalized viewport fractions (x0, y0, x1, y1)
 PLAYER_PREVIEW_BOX_FRAC = (0.268, 0.082, 0.742, 0.515)
@@ -149,8 +191,17 @@ def default_capcut_config_dir() -> Path:
 
 
 def default_capcut_exe() -> Path:
+    """Return the CapCut launcher, falling back to the newest versioned app folder."""
     local_app = os.environ.get("LOCALAPPDATA", "")
-    return Path(local_app) / "CapCut" / "Apps" / "CapCut.exe"
+    launcher = Path(local_app) / "CapCut" / "Apps" / "CapCut.exe"
+    if launcher.is_file():
+        return launcher
+    from .draft import default_capcut_app_dir
+
+    app_dir = default_capcut_app_dir()
+    if app_dir is not None and (app_dir / "CapCut.exe").is_file():
+        return app_dir / "CapCut.exe"
+    return launcher
 
 
 def _find_pwsh() -> str:
@@ -189,13 +240,19 @@ def _call_shell_command(
     shell_ps1: Path | None = None,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Invoke ``legends-shell-kit/scripts/shell.ps1`` via strict ``shell=False`` argv."""
-    script_path = Path(shell_ps1 or os.environ.get("LEGENDS_SHELL_PS1") or DEFAULT_SHELL_PS1)
+    """Invoke the Legends Shell Kit ``shell.ps1`` via strict ``shell=False`` argv."""
+    script_path = Path(shell_ps1) if shell_ps1 else discover_shell_ps1()
+    if script_path is None or not script_path.is_file():
+        return {
+            "ok": False,
+            "error": (
+                "Legends Shell Kit shell.ps1 not found. Set LEGENDS_SHELL_PS1 to its path, "
+                "put legends-shell on PATH, or check out legends-shell-kit next to this repo."
+            ),
+        }
     argv = [
         _find_pwsh(),
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
         str(script_path),
         subcommand,
@@ -208,16 +265,20 @@ def _call_shell_command(
         if control_mode and control_mode != "Standard":
             argv.extend(["-ControlMode", str(control_mode)])
 
-    proc = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        shell=False,
-        timeout=timeout_s,
-    )
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            shell=False,
+            timeout=timeout_s,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": f"Legends Shell Kit call failed: {exc}"}
     payload = _parse_json_stdout(proc.stdout)
     payload.setdefault("ok", proc.returncode == 0)
     payload["returncode"] = proc.returncode
@@ -247,76 +308,28 @@ def resolve_capcut_keymap(
     *,
     profile_override: str | None = None,
 ) -> dict[str, Any]:
-    """Dynamically resolve CapCut active shortcuts from ``keymapSettings`` + ``Shortcut/*.json``.
+    """Resolve CapCut's active shortcuts through ``effects.load_active_keymap``.
 
-    Falls back to CapCut Factory Defaults if no custom keymap files exist.
+    Honors ``LEGENDS_CAPCUT_USER_DATA``, ``LEGENDS_CAPCUT_KEYMAP`` and ``currentKeymapIndex``
+    0..4, layered over the CapCut Factory Defaults in ``FACTORY_KEYMAP_SEQUENCE``.
     """
-    cfg_root = Path(config_dir) if config_dir is not None else default_capcut_config_dir()
-    shortcut_dir = cfg_root / "Shortcut"
-    settings_path = cfg_root / "keymapSettings"
+    from .effects import load_active_keymap
 
-    keymap_index: int | None = None
-    keymap_name: str | None = profile_override
-    if settings_path.is_file():
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(settings_path, encoding="utf-8-sig")
-            if parser.has_option("General", "currentKeymapIndex"):
-                keymap_index = int(parser.get("General", "currentKeymapIndex").strip())
-            if not keymap_name and parser.has_option("General", "currentKeymapName"):
-                keymap_name = parser.get("General", "currentKeymapName").strip()
-        except Exception:
-            pass
-
-    selected_path: Path | None = None
-    if shortcut_dir.is_dir():
-        if keymap_name:
-            direct = shortcut_dir / (keymap_name if keymap_name.endswith(".json") else f"{keymap_name}.json")
-            if direct.is_file():
-                selected_path = direct
-
-        if selected_path is None:
-            # CapCut Desktop index mapping when Shortcut/*.json exists
-            index_candidates: list[str]
-            if keymap_index == 0:
-                index_candidates = ["Custom1.json", "Premiere Pro.json", "Final Cut Pro X.json"]
-            elif keymap_index == 1:
-                index_candidates = ["Custom2.json", "Premiere Pro.json", "Custom1.json"]
-            elif keymap_index == 2:
-                index_candidates = ["Custom3.json", "Final Cut Pro X.json", "Custom1.json"]
-            else:
-                index_candidates = ["Custom1.json", "Premiere Pro.json", "Final Cut Pro X.json"]
-
-            for name in index_candidates:
-                cand = shortcut_dir / name
-                if cand.is_file():
-                    selected_path = cand
-                    break
-
+    cfg_root = Path(config_dir) if config_dir is not None else None
+    km = load_active_keymap(config_dir=cfg_root, profile_override=profile_override)
     merged = {k: list(v) for k, v in FACTORY_KEYMAP_SEQUENCE.items()}
-    profile = "CapCut Factory Default"
-    source_path: str | None = None
-
-    if selected_path is not None and selected_path.is_file():
-        try:
-            data = json.loads(selected_path.read_text(encoding="utf-8-sig"))
-            seq = data.get("sequence") or {}
-            if isinstance(seq, dict):
-                for key, val in seq.items():
-                    if isinstance(val, list):
-                        non_empty = [str(x).strip() for x in val if str(x).strip()]
-                        if non_empty:
-                            merged[str(key)] = non_empty
-                profile = str(data.get("name") or selected_path.stem)
-                source_path = str(selected_path)
-        except Exception:
-            pass
-
+    for key, val in (km.get("bindings") or {}).items():
+        if isinstance(val, list):
+            non_empty = [str(x).strip() for x in val if str(x).strip()]
+            if non_empty:
+                merged[str(key)] = non_empty
+    source_path = km.get("source_path")
     return {
-        "profile": profile,
-        "keymap_index": keymap_index,
+        "profile": str(km.get("keymap")) if source_path else "CapCut Factory Default",
+        "keymap_index": km.get("keymap_index"),
+        "resolution": km.get("resolution"),
         "source_path": source_path,
-        "config_dir": str(cfg_root),
+        "config_dir": km.get("config_dir"),
         "sequence": merged,
     }
 
@@ -438,15 +451,18 @@ def _pick_capcut_window(
             return editors[0]
 
     if prefer == "home":
+        # The Home window is mid-sized; never hand back a full-width Editor window,
+        # or a Home double click would land inside the timeline.
         homes = [
             w
             for w in pool
-            if int((w.get("bounds") or {}).get("width", 0)) >= 700
+            if 700 <= int((w.get("bounds") or {}).get("width", 0)) < HOME_WINDOW_MAX_WIDTH
             and int((w.get("bounds") or {}).get("height", 0)) >= 500
         ]
         if homes:
             homes.sort(key=_window_area)
             return homes[0]
+        return None
 
     pool.sort(key=_window_area, reverse=True)
     return pool[0]
@@ -712,6 +728,7 @@ def gui_scrub(x_frac: float) -> dict[str, Any]:
 
 def gui_screenshot(out_png: str | Path) -> dict[str, Any]:
     """Capture full-resolution optical glass PNG of the active CapCut window."""
+    _require_vision()
     out_path = Path(out_png).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -757,6 +774,7 @@ def stitch_playback_filmstrip(
     title: str = "CAPCUT LIVE PLAYBACK PROOF",
 ) -> dict[str, Any]:
     """Crop, timestamp, measure inter-frame MAD, and stitch a burst into one proof PNG."""
+    _require_vision()
     if not frames:
         raise ValueError("Cannot stitch playback filmstrip with zero frames")
 
@@ -855,6 +873,7 @@ def gui_watch_playback(
     Uses a ``try ... finally`` guard so Space (pause) is ALWAYS sent even if
     capture raises an error.
     """
+    _require_vision()
     dur = max(0.2, float(duration_s))
     rate = max(0.25, float(fps))
     interval_s = 1.0 / rate
@@ -892,6 +911,15 @@ def gui_watch_playback(
         arguments=play_args,
         control_mode="FullControl",
     )
+    if not started_resp.get("ok"):
+        # Playback never started, so there is nothing to pause; sending the toggle again
+        # would START playback and leave CapCut running.
+        return {
+            "ok": False,
+            "out_png": str(out_png),
+            "error": "Play shortcut dispatch failed; capture aborted",
+            "start_response": started_resp,
+        }
 
     try:
         t0 = time.monotonic()

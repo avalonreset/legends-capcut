@@ -28,7 +28,8 @@ Optional extras:
 
 ```bash
 pip install "legends-capcut[beats]"   # numpy, scipy, pillow for beat sync and charts
-pip install "legends-capcut[audio]"   # adds faster-whisper for the vocal presence check
+pip install "legends-capcut[audio]"   # soundfile and faster-whisper for the vocal presence check
+pip install "legends-capcut[vision]"  # numpy and pillow for storyboards, readability probes and GUI capture
 ```
 
 `ffmpeg` and `ffprobe` on `PATH` are used for media probing, cover frames and audio decoding when present.
@@ -96,7 +97,9 @@ set_track_flags(res["draft_dir"], "burnin", hidden=True)
 - `inspect`, `scan-effects`, `keymap` and `doctor` never write anything.
 - Writes only go to projects this package generated, which carry a `.legends_capcut_generated.json` marker. Hand-made projects are refused with `PermissionError`.
 - A small list of protected project names is refused outright, even if a marker is present.
-- Every write goes through a temp file and an atomic rename, updates the root draft, its `.bak`, and the `Timelines` copies together, then re-runs the validator.
+- Every write goes through a temp file and an atomic rename, updates the root draft, its `.bak`, and the `Timelines` copies together, then re-runs the validator. Patches are validated in memory first, so a change that would not validate writes nothing.
+- Draft paths are confined to the project folder: unsafe timeline ids, symlinked or junctioned targets and placeholder paths that climb out of the draft are refused.
+- The `capcut_gui_*` tools drive CapCut through Legends Shell Kit. Point `LEGENDS_SHELL_PS1` at its `shell.ps1` if it is not on `PATH` or in a sibling checkout; it runs under your normal PowerShell execution policy.
 - Installed CapCut application files are only ever read.
 
 ## Development
