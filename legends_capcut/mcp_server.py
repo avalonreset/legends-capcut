@@ -293,8 +293,15 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "capcut_gui_open": {
         "description": "Open a project card from CapCut Home.",
-        "inputSchema": _schema({"row_index": _s("Project row (1-based).", "integer"), "click_x": _s("Card x.", "integer"), "click_y": _s("Card y.", "integer")}),
-        "handler": _gui("gui_open_project", "row_index", "click_x", "click_y"),
+        "inputSchema": _schema(
+            {
+                "row_index": _s("Project row (1-based).", "integer"),
+                "click_x": _s("Card x.", "integer"),
+                "click_y": _s("Card y.", "integer"),
+                "allow_maximized_home": _s("Allow matching a solo maximized CapCut Home window.", "boolean"),
+            }
+        ),
+        "handler": _gui("gui_open_project", "row_index", "click_x", "click_y", "allow_maximized_home"),
     },
     "capcut_gui_home": {"description": "Return from the editor to CapCut Home (saves the project).", "inputSchema": _schema({}), "handler": _gui("gui_return_home")},
     "capcut_gui_action": {

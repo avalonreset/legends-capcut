@@ -2867,6 +2867,27 @@ def _plan_tracks(spec: dict[str, Any]) -> list[dict[str, Any]]:
 # compile_draft
 # ---------------------------------------------------------------------------
 
+def _is_capcut_running() -> bool:
+    """Best-effort check whether CapCut.exe is running on Windows (never raises)."""
+    if os.name != "nt":
+        return False
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq CapCut.exe", "/NH"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+            shell=False,
+        )
+        return "capcut.exe" in (proc.stdout or "").lower()
+    except Exception:
+        return False
+
+
 def compile_draft(
     timeline_spec: str | Path | dict[str, Any],
     out_dir: str | Path,
@@ -3320,6 +3341,11 @@ def compile_draft(
 
     root_meta_receipt = None
     if register_root_meta:
+        if _is_capcut_running():
+            warnings.append(
+                "CapCut Desktop is currently running and caches root_meta_info.json in memory; "
+                "close CapCut before --register or restart CapCut so the new project appears in Home."
+            )
         target = Path(root_meta_path) if root_meta_path else default_root_meta_path()
         root_meta_receipt = _register_in_root_meta(
             target, draft_id=draft_id, draft_name=project_name, draft_dir=out_path,

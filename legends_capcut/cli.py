@@ -138,6 +138,11 @@ def build_parser() -> argparse.ArgumentParser:
     go.add_argument("--row", type=int)
     go.add_argument("--x", type=int)
     go.add_argument("--y", type=int)
+    go.add_argument(
+        "--allow-maximized-home",
+        action="store_true",
+        help="Allow matching a solo maximized CapCut Home window.",
+    )
     gs.add_parser("home")
     gw = gs.add_parser("watch")
     gw.add_argument("out_png")
@@ -224,7 +229,15 @@ def to_tool_call(ns: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             "windows": ("capcut_gui_windows", {}),
             "list-windows": ("capcut_gui_windows", {}),
             "launch": ("capcut_gui_launch", {"wait_s": getattr(ns, "wait", None)}),
-            "open": ("capcut_gui_open", {"row_index": getattr(ns, "row", None), "click_x": getattr(ns, "x", None), "click_y": getattr(ns, "y", None)}),
+            "open": (
+                "capcut_gui_open",
+                {
+                    "row_index": getattr(ns, "row", None),
+                    "click_x": getattr(ns, "x", None),
+                    "click_y": getattr(ns, "y", None),
+                    "allow_maximized_home": True if getattr(ns, "allow_maximized_home", False) else None,
+                },
+            ),
             "home": ("capcut_gui_home", {}),
             "watch": ("capcut_gui_watch", {"out_png": getattr(ns, "out_png", None), "duration_s": getattr(ns, "duration", None),
                                            "fps": getattr(ns, "fps", None), "crop_player": False if getattr(ns, "no_crop", False) else None}),

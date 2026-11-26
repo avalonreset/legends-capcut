@@ -727,6 +727,33 @@ def test_pick_capcut_window_accepts_single_maximized_home_window() -> None:
     assert gui._pick_capcut_window(two_large, prefer="home", allow_maximized_home=True) is None
 
 
+def test_cli_open_forwards_allow_maximized_home_and_running_capcut_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI `gui open --allow-maximized-home` forwards to MCP, and --register warns if CapCut runs."""
+    from legends_capcut import cli, draft
+    from _media import write_png
+
+    ns = cli.build_parser().parse_args(["gui", "open", "--row", "1", "--allow-maximized-home"])
+    tool_name, tool_args = cli.to_tool_call(ns)
+    assert tool_name == "capcut_gui_open"
+    assert tool_args["allow_maximized_home"] is True
+
+    img = tmp_path / "shot.png"
+    write_png(img, 64, 64, (20, 40, 80))
+    root_meta = tmp_path / "root_meta_info.json"
+    root_meta.write_text(json.dumps({"all_draft_store": []}), encoding="utf-8")
+    monkeypatch.setattr(draft, "_is_capcut_running", lambda: True)
+    res = draft.compile_draft(
+        {"name": "WarnTest", "video_track": [{"path": str(img), "duration_s": 2.0}]},
+        tmp_path / "WarnTest",
+        register_root_meta=True,
+        root_meta_path=root_meta,
+    )
+    assert res["ok"] is True
+    assert any("CapCut Desktop is currently running" in w for w in res["warnings"])
+
+
 def test_stitch_playback_filmstrip_handles_mixed_frame_dimensions(tmp_path: Path) -> None:
     """Mixed 2560x1440 and 2558x1378 frames must never fail NumPy MAD."""
     f1 = Image.new("RGB", (2560, 1440), (15, 20, 30))
