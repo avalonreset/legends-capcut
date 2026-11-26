@@ -696,6 +696,37 @@ def test_gui_scrub_return_home_open_project_and_screenshot(
     assert st["editor_window"]["window_id"] == 50002
 
 
+def test_pick_capcut_window_accepts_single_maximized_home_window() -> None:
+    """A solo maximized CapCut Home window (e.g. 2160x1440) is accepted only when opted in."""
+    solo_max = [
+        {
+            "pid": 2001,
+            "window_id": 60001,
+            "app_name": "CapCut.exe",
+            "title": "CapCut",
+            "is_on_screen": True,
+            "bounds": {"x": -3000, "y": -3, "width": 2160, "height": 1440},
+        }
+    ]
+    assert gui._pick_capcut_window(solo_max, prefer="home") is None
+    picked = gui._pick_capcut_window(solo_max, prefer="home", allow_maximized_home=True)
+    assert picked is not None
+    assert picked["window_id"] == 60001
+
+    # When two large windows are present (e.g. Editor + another large window), still refuse.
+    two_large = solo_max + [
+        {
+            "pid": 2001,
+            "window_id": 60002,
+            "app_name": "CapCut.exe",
+            "title": "CapCut",
+            "is_on_screen": True,
+            "bounds": {"x": 0, "y": 0, "width": 2560, "height": 1380},
+        }
+    ]
+    assert gui._pick_capcut_window(two_large, prefer="home", allow_maximized_home=True) is None
+
+
 def test_stitch_playback_filmstrip_handles_mixed_frame_dimensions(tmp_path: Path) -> None:
     """Mixed 2560x1440 and 2558x1378 frames must never fail NumPy MAD."""
     f1 = Image.new("RGB", (2560, 1440), (15, 20, 30))

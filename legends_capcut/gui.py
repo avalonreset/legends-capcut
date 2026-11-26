@@ -429,6 +429,7 @@ def _pick_capcut_window(
     *,
     prefer: str = "editor",
     exclude_window_id: int | None = None,
+    allow_maximized_home: bool = False,
 ) -> dict[str, Any] | None:
     cands = [w for w in windows if _is_capcut_window(w)]
     if exclude_window_id is not None:
@@ -451,8 +452,8 @@ def _pick_capcut_window(
             return editors[0]
 
     if prefer == "home":
-        # The Home window is mid-sized; never hand back a full-width Editor window,
-        # or a Home double click would land inside the timeline.
+        # The Home window is mid-sized by default; never hand back a full-width Editor
+        # window unless allow_maximized_home=True is explicitly requested.
         homes = [
             w
             for w in pool
@@ -462,6 +463,15 @@ def _pick_capcut_window(
         if homes:
             homes.sort(key=_window_area)
             return homes[0]
+        if allow_maximized_home:
+            large = [
+                w
+                for w in pool
+                if int((w.get("bounds") or {}).get("width", 0)) >= 700
+                and int((w.get("bounds") or {}).get("height", 0)) >= 500
+            ]
+            if len(large) == 1:
+                return large[0]
         return None
 
     pool.sort(key=_window_area, reverse=True)
@@ -552,10 +562,15 @@ def gui_open_project(
     click_y: int = 1154,
     *,
     wait_s: float = 25.0,
+    allow_maximized_home: bool = False,
 ) -> dict[str, Any]:
     """Double-click a project card on CapCut Home and wait for the Editor window."""
     wins_info = gui_list_windows()
-    home_win = _pick_capcut_window(wins_info.get("windows", []), prefer="home")
+    home_win = _pick_capcut_window(
+        wins_info.get("windows", []),
+        prefer="home",
+        allow_maximized_home=allow_maximized_home,
+    )
     if home_win is None:
         return {"ok": False, "error": "CapCut Home window not found"}
 
