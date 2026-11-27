@@ -3118,7 +3118,7 @@ def compile_draft(
             style = _style_from_preset(sraw, "center_statement")
             seg = make_text_segment(
                 materials, str(sraw["text"]), style,
-                font_path=_pick_font(sraw.get("font_path")) or resolved_font,
+                font_path=_pick_font(sraw.get("font_path")) if sraw.get("font_path") else resolved_font,
                 start_us=clip["target_start_us"], duration_us=clip["target_duration_us"],
                 render_index=14000, track_render_index=tri, attribute=st_attr,
             )
@@ -3159,7 +3159,7 @@ def compile_draft(
                 style = _style_from_preset(raw)
                 seg = make_text_segment(
                     materials, str(raw["text"]), style,
-                    font_path=_pick_font(raw.get("font_path")) or resolved_font,
+                    font_path=_pick_font(raw.get("font_path")) if raw.get("font_path") else resolved_font,
                     start_us=item["start"], duration_us=item["dur"],
                     render_index=14000 + lane_idx, track_render_index=tri, attribute=attr,
                 )

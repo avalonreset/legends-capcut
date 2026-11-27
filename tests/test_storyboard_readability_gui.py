@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,8 @@ import pytest
 from PIL import Image, ImageDraw
 
 from legends_capcut import gui, readability, storyboard
+
+_requires_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
 
 
 def _make_ffmpeg_video(out_path: Path, filter_expr: str, duration_s: float) -> Path:
@@ -84,6 +87,7 @@ def _make_png_b64(width: int, height: int, fill_rgb: tuple[int, int, int], box_x
 # ---------------------------------------------------------------------------
 
 
+@_requires_ffmpeg
 def test_readability_catches_late_reveal(tmp_path: Path) -> None:
     """Black for 2.5s then bright block in final 0.5s must trigger UNREADABLE_LATE_REVEAL."""
     late_vid = _make_late_reveal_video(tmp_path / "type_late_pricing.mp4", total_s=3.0, reveal_at_s=2.5)
@@ -112,6 +116,7 @@ def test_readability_catches_late_reveal(tmp_path: Path) -> None:
     assert shot["status"] == "FAIL"
 
 
+@_requires_ffmpeg
 def test_readability_catches_dead_overstay(tmp_path: Path) -> None:
     """A 6.0s completely static solid pure_motion clip must trigger DEAD_OVERSTAY."""
     frozen_vid = _make_static_frozen_video(tmp_path / "motion_frozen.mp4", total_s=6.0)
@@ -136,6 +141,7 @@ def test_readability_catches_dead_overstay(tmp_path: Path) -> None:
     assert "DEAD_OVERSTAY" in shot["codes"]
 
 
+@_requires_ffmpeg
 def test_readability_enforces_cognitive_laws_and_ignores_scene_id_track(tmp_path: Path) -> None:
     """Verify cognitive laws fire on bad cues while Track 3 SCENE IDs in a CapCut draft are ignored."""
     active_vid = _make_active_motion_video(tmp_path / "active_demo.mp4", total_s=5.0)
@@ -253,6 +259,7 @@ def test_readability_enforces_cognitive_laws_and_ignores_scene_id_track(tmp_path
 # ---------------------------------------------------------------------------
 
 
+@_requires_ffmpeg
 def test_generate_perpetual_storyboard_outputs_all_artifacts(tmp_path: Path) -> None:
     """Verify scenes/S01.png (6-frame 3x2), acts/act_01_*.png, cue sheet, and critic dossier."""
     vid1 = _make_active_motion_video(tmp_path / "motion_intro.mp4", total_s=4.0)
@@ -521,6 +528,7 @@ def test_gui_watch_playback_stitches_and_always_pauses(
     assert len(err_space_calls) == 2, "Space MUST be sent in finally even when capture raises"
 
 
+@_requires_ffmpeg
 def test_storyboard_from_capcut_draft_directory(tmp_path: Path) -> None:
     """Verify generate_perpetual_storyboard works directly on a CapCut draft folder."""
     vid = _make_active_motion_video(tmp_path / "src_motion.mp4", total_s=4.5)
