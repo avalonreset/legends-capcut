@@ -10,7 +10,7 @@
     "read": "Never writes anything.",
     "write-generated-draft": "Writes only to projects this package generated; atomic, validated in memory first.",
     "write-output": "Writes new files (JSON, PNG) to the output path you name.",
-    "gui-control": "Drives the visible CapCut window through Legends Shell Kit."
+    "gui-control": "Drives the visible CapCut window on Windows through an optional local desktop bridge (LEGENDS_SHELL_PS1)."
   },
   "routes": [
     {

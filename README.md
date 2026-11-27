@@ -35,7 +35,7 @@ CapCut Desktop is where a lot of good short form video actually gets finished, a
 
 There are plenty of ways to make video with code. Most of them render a flat file and hand you something you cannot touch afterward. `legends-capcut` is here because the finished artifact should be a CapCut project a human can open, nudge and export, not a dead render. The agent does the tedious assembly and the review passes; the human keeps the editor they already trust.
 
-It chains cleanly into the rest of the stack. `legends-yt-dlp` and `legends-obs` bring in source footage and screen captures. `legends-stable-audio-3` scores the cut, and `beat-sync` turns that track into beat markers the compiler snaps scenes to. `legends-captions` covers burned-in active-word captions. `legends-shell-kit` supplies the desktop hands behind the `gui` commands. When the cut is approved, `legends-youtube` takes the export to a draft upload.
+It chains cleanly into the rest of the stack. `legends-yt-dlp` and `legends-obs` bring in source footage and screen captures. `legends-stable-audio-3` scores the cut, and `beat-sync` turns that track into beat markers the compiler snaps scenes to. `legends-captions` covers burned-in active-word captions. An optional local Windows desktop bridge supplies the hands behind the `gui` commands (the core compiler, reader, patcher, beat sync, storyboards, and readability critic run standalone with zero GUI bridge). When the cut is approved, `legends-youtube` takes the export to a draft upload.
 
 ### Beat 3: gentlemanly control without babysitting
 
@@ -177,7 +177,7 @@ set_track_flags(res["draft_dir"], "burnin", hidden=True)
 - A small list of protected project names is refused outright, even if a marker is present.
 - Every write goes through a temp file and an atomic rename, updates the root draft, its `.bak`, and the `Timelines` copies together, then re-runs the validator. Patches are validated in memory first, so a change that would not validate writes nothing, and replacement media is copied into `Resources` only after validation passes.
 - Draft paths are confined to the project folder: unsafe timeline ids, symlinked or junctioned targets and placeholder paths that climb out of the draft are refused.
-- The `capcut_gui_*` tools drive CapCut through Legends Shell Kit. Point `LEGENDS_SHELL_PS1` at its `shell.ps1` if it is not on `PATH` or in a sibling checkout; it runs under your normal PowerShell execution policy.
+- The optional `capcut_gui_*` tools drive the visible CapCut window on Windows via a local PowerShell desktop bridge (`LEGENDS_SHELL_PS1` or `legends-shell` on `PATH`), running under your normal PowerShell execution policy. All core compiler, reader, validator, patcher, beat sync, storyboard, and readability commands run standalone without it.
 - Installed CapCut application files are only ever read.
 
 Format internals for CapCut Desktop 9.2 (draft layout, timing units, track flags, material buckets, editing while CapCut is open) are documented in [docs/CAPCUT-928-INTERNALS.md](docs/CAPCUT-928-INTERNALS.md). See [SECURITY.md](SECURITY.md) for reporting.

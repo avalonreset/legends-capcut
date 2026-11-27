@@ -246,8 +246,9 @@ def _call_shell_command(
         return {
             "ok": False,
             "error": (
-                "Legends Shell Kit shell.ps1 not found. Set LEGENDS_SHELL_PS1 to its path, "
-                "put legends-shell on PATH, or check out legends-shell-kit next to this repo."
+                "Local Windows desktop bridge (shell.ps1) not found. Set LEGENDS_SHELL_PS1 to its path "
+                "or put legends-shell on PATH. Core compiler, reader, patcher, storyboard, and readability "
+                "commands run standalone without a GUI bridge."
             ),
         }
     argv = [
@@ -278,7 +279,7 @@ def _call_shell_command(
             timeout=timeout_s,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "error": f"Legends Shell Kit call failed: {exc}"}
+        return {"ok": False, "error": f"Desktop bridge call failed: {exc}"}
     payload = _parse_json_stdout(proc.stdout)
     payload.setdefault("ok", proc.returncode == 0)
     payload["returncode"] = proc.returncode

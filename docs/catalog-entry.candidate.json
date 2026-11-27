@@ -1,6 +1,6 @@
 {
   "purpose": "Agent-native CapCut Desktop editing: a bidirectional draft compiler and reader, strict validator, surgical single-scene patcher, live playback eyes on the running editor, perpetual six-frame storyboards, a reveal-aware readability and overstay critic, beat sync, and a matching CLI and stdio MCP server.",
-  "scope": "Python 3.11+ standard-library CLI and stdio MCP server (zero mandatory pip dependencies) that compiles a plain JSON timeline spec into a complete CapCut Desktop project (video, overlay, text and audio tracks, transitions, animations, keyframes, fades, ducking, beat markers, review burn-in), decodes any project back into scenes S01, S02, patches one scene at a time with ripple and byte-identical untouched tracks, toggles track mute and hide flags, catalogs locally cached effects, resolves the active shortcut preset, maps music beats and sections, renders storyboard contact sheets, audits on-screen text readability and pacing, and drives the CapCut window on Windows (launch, open, scrub, watch playback, screenshot) through Legends Shell Kit.",
+  "scope": "Python 3.11+ standard-library CLI and stdio MCP server (zero mandatory pip dependencies) that compiles a plain JSON timeline spec into a complete CapCut Desktop project (video, overlay, text and audio tracks, transitions, animations, keyframes, fades, ducking, beat markers, review burn-in), decodes any project back into scenes S01, S02, patches one scene at a time with ripple and byte-identical untouched tracks, toggles track mute and hide flags, catalogs locally cached effects, resolves the active shortcut preset, maps music beats and sections, renders storyboard contact sheets, audits on-screen text readability and pacing, and optionally drives the visible CapCut window on Windows (launch, open, scrub, watch playback, screenshot) when a local desktop bridge is configured.",
   "recipe": {
     "probe": [
       {
@@ -61,7 +61,7 @@
       "docs/CAPCUT-928-INTERNALS.md",
       "routes.json"
     ],
-    "setup": "Python 3.11+ standard library for the compiler, reader, validator and patcher. Optional extras: [beats] for beat sync, [vision] for storyboards, readability probes and GUI capture, [audio] for the vocal presence check. ffmpeg and ffprobe on PATH when present. GUI commands need Windows, CapCut Desktop and Legends Shell Kit.",
+    "setup": "Python 3.11+ standard library for the compiler, reader, validator and patcher. Optional extras: [beats] for beat sync, [vision] for storyboards, readability probes and GUI capture, [audio] for the vocal presence check. ffmpeg and ffprobe on PATH when present. Optional GUI commands need Windows, CapCut Desktop, and a local desktop bridge (LEGENDS_SHELL_PS1).",
     "signals": [
       "capcut",
       "capcut project",
