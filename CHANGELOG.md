@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 - 2026-12-02
+
+- Add canonical `Agent setup (via \`cto-legends\`)` README marker, sync vendored `cto-legends` router skill pin (`ff90a8bd2348`), and standardize release artifact checksums.
+
 ## 0.1.0 - 2026-11-26
 
 First release.

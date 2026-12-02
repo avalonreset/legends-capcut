@@ -69,6 +69,10 @@ Every command prints one JSON object. Exit code `0` means success, `2` means a r
 <details>
 <summary><strong>Install and optional extras</strong></summary>
 
+### Agent setup (via `cto-legends`)
+
+Part of [`cto-legends`](https://github.com/avalonreset/cto-legends). Install with `cto-legends install legends-capcut --apply`, then run `cto-legends handoff legends-capcut` and follow [docs/AGENT-RECIPE.md](docs/AGENT-RECIPE.md).
+
 Through the router (recommended for agents): see the handoff block above.
 
 Standalone from source:

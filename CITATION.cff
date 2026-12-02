@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software, please cite this project and retain its attribution."
 type: software
 title: "legends-capcut"
-version: 0.1.0
-date-released: 2026-11-26
+version: 0.1.1
+date-released: "2026-12-02"
 authors:
   - family-names: Samar
     given-names: Benjamin

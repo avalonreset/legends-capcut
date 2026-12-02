@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "legends-capcut"
-version = "0.1.0"
+version = "0.1.1"
 description = "Bidirectional CapCut Desktop draft compiler, inspector, strict validator, surgical single-scene patcher, local effect and keymap scanner, beat-sync engine, CLI, and thin stdio MCP server."
 requires-python = ">=3.11"
 license = "MIT"
