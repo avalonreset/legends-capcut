@@ -823,3 +823,73 @@ def test_focus_window_restores_only_minimized_windows(monkeypatch: pytest.Monkey
         assert names == ["IsIconic", "SetForegroundWindow"]
         assert all(c[0] != "ShowWindow" for c in fake.calls)
     assert fake.calls[-1] == ("SetForegroundWindow", 0x1234)
+
+
+def test_gui_launch_dismisses_post_update_environment_testing_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CapCut auto-updates show a VEDetector 'Environment testing' dialog ('Your computer can run CapCut smoothly').
+    gui_launch must detect it, click Confirm, and keep waiting until CapCut Home opens."""
+    calls: list[tuple[str, dict[str, Any] | None]] = []
+    state = {"dismissed": False}
+
+    def fake_shell(
+        subcommand: str,
+        *,
+        tool: str | None = None,
+        arguments: dict[str, Any] | None = None,
+        control_mode: str = "Standard",
+        shell_ps1: Path | None = None,
+        timeout_s: float = 30.0,
+    ) -> dict[str, Any]:
+        calls.append((str(tool), arguments))
+        if tool == "launch_app":
+            return {"ok": True}
+        if tool == "click":
+            state["dismissed"] = True
+            return {"ok": True}
+        if tool == "list_windows":
+            if not state["dismissed"]:
+                return {
+                    "ok": True,
+                    "result": {
+                        "windows": [
+                            {
+                                "pid": 4444,
+                                "window_id": 9001,
+                                "app_name": "VEDetector",
+                                "title": "Environment testing",
+                                "is_on_screen": True,
+                                "bounds": {"x": 1075, "y": 554, "width": 410, "height": 308},
+                            }
+                        ]
+                    },
+                }
+            return {
+                "ok": True,
+                "result": {
+                    "windows": [
+                        {
+                            "pid": 5555,
+                            "window_id": 9002,
+                            "app_name": "CapCut",
+                            "title": "CapCut",
+                            "is_on_screen": True,
+                            "bounds": {"x": 560, "y": 217, "width": 1440, "height": 960},
+                        }
+                    ]
+                },
+            }
+        return {"ok": True}
+
+    monkeypatch.setattr(gui, "_call_shell_command", fake_shell)
+    monkeypatch.setattr(gui, "focus_window", lambda hwnd: True)
+    monkeypatch.setattr(gui.time, "sleep", lambda s: None)
+
+    res = gui.gui_launch(wait_s=5.0)
+    assert res["ok"] is True
+    assert res["env_dialogs_dismissed"] == 1
+    assert res["window"]["window_id"] == 9002
+    click_calls = [args for t, args in calls if t == "click"]
+    assert len(click_calls) == 1
+    assert click_calls[0]["window_id"] == 9001
+    assert click_calls[0]["x"] == 1280
+    assert click_calls[0]["y"] == 817

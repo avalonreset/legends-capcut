@@ -420,6 +420,58 @@ def _is_capcut_window(win: dict[str, Any]) -> bool:
     return ("capcut" in app) or ("capcut" in title)
 
 
+def _is_environment_testing_dialog(win: dict[str, Any]) -> bool:
+    """Detect CapCut's post-update VEDetector 'Environment testing' dialog
+    ('Your computer can run CapCut smoothly' with a Confirm button)."""
+    app = str(win.get("app_name", "")).lower()
+    title = str(win.get("title", "")).lower()
+    return ("environment testing" in title) or ("vedetector" in app)
+
+
+def dismiss_environment_testing_dialog(all_windows: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Dismiss CapCut's post-update 'Environment testing' hardware-check popup if present."""
+    if all_windows is None:
+        resp = _call_shell_command("computer-use-call", tool="list_windows", arguments={})
+        all_windows = _extract_windows_list(resp)
+    dialogs = [w for w in all_windows if _is_environment_testing_dialog(w)]
+    if not dialogs:
+        return {"dismissed": False}
+    dlg = dialogs[0]
+    b = dlg.get("bounds") or {}
+    w = int(b.get("width", 410))
+    h = int(b.get("height", 308))
+    left = int(b.get("x", b.get("left", 0)))
+    top = int(b.get("y", b.get("top", 0)))
+    cx = int(round(left + w * 0.50))
+    cy = int(round(top + h * 0.855))
+    hwnd = int(dlg.get("window_id", 0))
+    pid = int(dlg.get("pid", 0))
+    if hwnd:
+        focus_window(hwnd)
+        time.sleep(0.25)
+    click_resp = _call_shell_command(
+        "computer-use-call",
+        tool="click",
+        arguments={
+            "pid": pid,
+            "window_id": hwnd,
+            "x": cx,
+            "y": cy,
+            "button": "left",
+            "delivery_mode": "foreground",
+        },
+        control_mode="FullControl",
+    )
+    time.sleep(0.8)
+    return {
+        "dismissed": True,
+        "window": dlg,
+        "confirm_x": cx,
+        "confirm_y": cy,
+        "click_response": click_resp,
+    }
+
+
 def _window_area(win: dict[str, Any]) -> int:
     b = win.get("bounds") or {}
     return int(b.get("width", 0)) * int(b.get("height", 0))
@@ -539,8 +591,14 @@ def gui_launch(wait_s: float = 25.0) -> dict[str, Any]:
     )
     deadline = time.monotonic() + max(1.0, float(wait_s))
     found: dict[str, Any] | None = None
+    env_dialogs_dismissed = 0
     while time.monotonic() < deadline:
-        wins = gui_list_windows().get("windows", [])
+        wins_info = gui_list_windows()
+        all_wins = _extract_windows_list(wins_info.get("bridge_response") or {})
+        if dismiss_environment_testing_dialog(all_wins).get("dismissed"):
+            env_dialogs_dismissed += 1
+            continue
+        wins = wins_info.get("windows", [])
         cand = _pick_capcut_window(wins, prefer="home")
         if cand is not None:
             b = cand.get("bounds") or {}
@@ -553,6 +611,7 @@ def gui_launch(wait_s: float = 25.0) -> dict[str, Any]:
         "ok": found is not None,
         "capcut_exe": str(exe),
         "window": found,
+        "env_dialogs_dismissed": env_dialogs_dismissed,
         "launch_response": launch_resp,
     }
 
@@ -567,6 +626,10 @@ def gui_open_project(
 ) -> dict[str, Any]:
     """Double-click a project card on CapCut Home and wait for the Editor window."""
     wins_info = gui_list_windows()
+    all_wins = _extract_windows_list(wins_info.get("bridge_response") or {})
+    if dismiss_environment_testing_dialog(all_wins).get("dismissed"):
+        time.sleep(1.5)
+        wins_info = gui_list_windows()
     home_win = _pick_capcut_window(
         wins_info.get("windows", []),
         prefer="home",
