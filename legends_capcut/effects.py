@@ -75,9 +75,14 @@ def _iter_draft_contents(drafts_root: Path, max_drafts: int) -> Iterable[Path]:
                 continue
 
 
-def harvest_effect_names(drafts_root: str | Path | None = None, *, max_drafts: int = 200) -> dict[str, dict[str, Any]]:
+def harvest_effect_names(
+    drafts_root: str | Path | None = None,
+    *,
+    max_drafts: int = 200,
+    user_data: str | Path | None = None,
+) -> dict[str, dict[str, Any]]:
     """Read-only harvest of ``effect_id -> {name, kind, category, path}`` from existing drafts."""
-    root = Path(drafts_root) if drafts_root else default_drafts_root()
+    root = Path(drafts_root) if drafts_root else default_drafts_root(user_data)
     out: dict[str, dict[str, Any]] = {}
     for dc_path in _iter_draft_contents(root, max_drafts):
         dc = _read_json(dc_path)
@@ -136,7 +141,7 @@ def scan_local_effects(
     Returns an empty list when CapCut is not installed.
     """
     ud = Path(capcut_user_data) if capcut_user_data else default_capcut_user_data()
-    names = harvest_effect_names(drafts_root) if harvest_names else {}
+    names = harvest_effect_names(drafts_root, user_data=ud) if harvest_names else {}
     catalog: list[dict[str, Any]] = []
 
     cache = ud / "Cache" / "effect"
