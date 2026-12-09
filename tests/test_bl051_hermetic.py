@@ -516,12 +516,18 @@ def test_validate_timeline_desync_and_bad_project(built: Path) -> None:
     assert validate_draft(built, require_timelines=False)["timelines_verified"] is False
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason="OWNER STEP BL051-1: validate_draft crashes on corrupt draft_meta_info.json")
 def test_validate_reports_corrupt_meta_instead_of_crashing(built: Path) -> None:
+    # BL051-1 regression: a corrupt meta file is a reported error, not a JSONDecodeError.
     _files(built)["meta"].write_text("{corrupt", encoding="utf-8")
     v = validate_draft(built)
-    assert not v["ok"] and any("draft_meta_info.json" in e for e in v["errors"])
+    assert not v["ok"] and any("draft_meta_info.json is not valid JSON" in e for e in v["errors"])
+    assert v["error_count"] == len(v["errors"])
+
+
+def test_validate_reports_non_object_meta(built: Path) -> None:
+    _files(built)["meta"].write_text("[1, 2]", encoding="utf-8")
+    v = validate_draft(built)
+    assert not v["ok"] and any("must be a JSON object" in e for e in v["errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -578,7 +584,6 @@ def test_doctor_explicit_args_and_missing_tools(tmp_path: Path, monkeypatch: pyt
     json.dumps(rep)  # report is JSON-serialisable for the CLI / MCP surfaces
 
 
-@pytest.mark.xfail(strict=True, reason="OWNER STEP BL051-2: run_doctor(capcut_user_data=X) still reports env drafts_root/root_meta")
 def test_doctor_user_data_arg_drives_derived_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LEGENDS_CAPCUT_DRAFTS_ROOT")
     ud = tmp_path / "alt_ud"
@@ -587,6 +592,22 @@ def test_doctor_user_data_arg_drives_derived_paths(tmp_path: Path, monkeypatch: 
     assert rep["paths"]["drafts_root"].startswith(str(ud))
     assert rep["paths"]["root_meta_info"].startswith(str(ud))
     assert rep["checks"]["drafts_root"] is True
+
+
+def test_drafts_root_user_data_arg_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # BL051-2: explicit user_data feeds globalSetting + defaults; LEGENDS_CAPCUT_DRAFTS_ROOT still wins.
+    ud = tmp_path / "alt_ud2"
+    custom = tmp_path / "custom drafts"
+    (ud / "Config").mkdir(parents=True)
+    (ud / "Config" / "globalSetting").write_text(f"currentCustomDraftPath={custom}\n", encoding="utf-8")
+    env_root = Path(os.environ["LEGENDS_CAPCUT_DRAFTS_ROOT"])
+    assert D.default_drafts_root(ud) == env_root
+    monkeypatch.delenv("LEGENDS_CAPCUT_DRAFTS_ROOT")
+    assert D.default_drafts_root(ud) == custom
+    assert D.default_drafts_root(tmp_path / "bare_ud") == tmp_path / "bare_ud" / "Projects" / "com.lveditor.draft"
+    assert D.default_root_meta_path(ud) == ud / "Projects" / "com.lveditor.draft" / "root_meta_info.json"
+    default_ud = Path(os.environ["LEGENDS_CAPCUT_USER_DATA"])
+    assert D.default_root_meta_path() == default_ud / "Projects" / "com.lveditor.draft" / "root_meta_info.json"
 
 
 def test_default_drafts_root_from_global_setting(sandbox_host: Path, monkeypatch: pytest.MonkeyPatch) -> None:

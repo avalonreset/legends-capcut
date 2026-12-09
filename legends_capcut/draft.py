@@ -328,16 +328,23 @@ def default_capcut_app_dir() -> Path | None:
     return sorted(versions, key=_ver_key)[-1]
 
 
-def default_root_meta_path() -> Path:
-    return default_capcut_user_data() / "Projects" / "com.lveditor.draft" / "root_meta_info.json"
+def default_root_meta_path(user_data: str | Path | None = None) -> Path:
+    """Return ``root_meta_info.json`` under ``user_data`` (default: the resolved CapCut user data)."""
+    base = Path(user_data) if user_data else default_capcut_user_data()
+    return base / "Projects" / "com.lveditor.draft" / "root_meta_info.json"
 
 
-def default_drafts_root() -> Path:
-    """Resolve the CapCut drafts folder: env override, then ``globalSetting``, then default."""
+def default_drafts_root(user_data: str | Path | None = None) -> Path:
+    """Resolve the CapCut drafts folder: env override, then ``globalSetting``, then default.
+
+    ``user_data`` selects which CapCut ``User Data`` folder supplies ``globalSetting`` and the
+    default location; ``LEGENDS_CAPCUT_DRAFTS_ROOT`` still wins when set.
+    """
     env = os.environ.get("LEGENDS_CAPCUT_DRAFTS_ROOT")
     if env:
         return Path(env)
-    gs = default_capcut_user_data() / "Config" / "globalSetting"
+    base = Path(user_data) if user_data else default_capcut_user_data()
+    gs = base / "Config" / "globalSetting"
     if gs.is_file():
         try:
             for line in gs.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -347,7 +354,7 @@ def default_drafts_root() -> Path:
                         return Path(raw)
         except OSError:
             pass
-    return default_capcut_user_data() / "Projects" / "com.lveditor.draft"
+    return base / "Projects" / "com.lveditor.draft"
 
 
 def default_capcut_font_candidates() -> tuple[Path, ...]:
@@ -3773,7 +3780,17 @@ def validate_draft(
     except ValueError as exc:
         return {"ok": False, "draft_dir": str(d_dir), "error_count": 1, "warning_count": 0,
                 "errors": [f"draft_content.json is not valid JSON: {exc}"], "warnings": []}
-    dm = _read_json(dm_path) if dm_path.is_file() else {}
+    dm: dict[str, Any] = {}
+    if dm_path.is_file():
+        try:
+            raw_dm = _read_json(dm_path)
+        except ValueError as exc:
+            errors.append(f"draft_meta_info.json is not valid JSON: {exc}")
+        else:
+            if isinstance(raw_dm, dict):
+                dm = raw_dm
+            else:
+                errors.append(f"draft_meta_info.json must be a JSON object, got {type(raw_dm).__name__}")
 
     if dc.get("version") != CAPCUT_SCHEMA_VERSION:
         errors.append(f"version={dc.get('version')} != expected {CAPCUT_SCHEMA_VERSION}")

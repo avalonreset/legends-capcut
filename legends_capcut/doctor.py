@@ -31,7 +31,7 @@ def _has(module: str) -> bool:
 def run_doctor(capcut_user_data: str | Path | None = None, capcut_app_dir: str | Path | None = None) -> dict[str, Any]:
     ud = Path(capcut_user_data) if capcut_user_data else default_capcut_user_data()
     app = Path(capcut_app_dir) if capcut_app_dir else default_capcut_app_dir()
-    drafts = default_drafts_root()
+    drafts = default_drafts_root(ud)
     cache = ud / "Cache" / "effect"
     try:
         cached_effects = sum(1 for p in cache.iterdir() if p.is_dir()) if cache.is_dir() else 0
@@ -85,7 +85,7 @@ def run_doctor(capcut_user_data: str | Path | None = None, capcut_app_dir: str |
             "capcut_user_data": str(ud),
             "capcut_app_dir": str(app) if app else None,
             "drafts_root": str(drafts),
-            "root_meta_info": str(default_root_meta_path()),
+            "root_meta_info": str(default_root_meta_path(ud)),
             "font": font or None,
         },
         "cached_effect_folders": cached_effects,
