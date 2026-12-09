@@ -530,6 +530,35 @@ def test_validate_reports_non_object_meta(built: Path) -> None:
     assert not v["ok"] and any("must be a JSON object" in e for e in v["errors"])
 
 
+def test_validate_reports_non_numeric_meta_duration(built: Path) -> None:
+    meta = _files(built)["meta"]
+    dm = json.loads(meta.read_text(encoding="utf-8"))
+    dm["tm_duration"] = "abc"
+    meta.write_text(json.dumps(dm), encoding="utf-8")
+    v = validate_draft(built)
+    assert not v["ok"] and any("tm_duration ('abc') is not an integer" in e for e in v["errors"])
+    assert v["error_count"] == len(v["errors"])
+
+
+def test_scan_effects_harvests_names_from_user_data_drafts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # scan_local_effects(capcut_user_data=X) with no drafts_root must harvest names from X's drafts.
+    from legends_capcut import effects as E
+
+    monkeypatch.delenv("LEGENDS_CAPCUT_DRAFTS_ROOT")
+    ud = tmp_path / "alt_ud3"
+    dc = {"materials": {"effects": [{"effect_id": "777", "name": "Alt Glow"}]}}
+    draft_dir = ud / "Projects" / "com.lveditor.draft" / "d1"
+    draft_dir.mkdir(parents=True)
+    (draft_dir / "draft_content.json").write_text(json.dumps(dc), encoding="utf-8")
+    assert E.harvest_effect_names(user_data=ud)["777"]["name"] == "Alt Glow"
+    assert E.harvest_effect_names() == {}
+    payload = ud / "Cache" / "effect" / "777" / "h1"
+    payload.mkdir(parents=True)
+    (payload / "config.json").write_text("{}", encoding="utf-8")
+    cat = E.scan_local_effects(ud, tmp_path / "no_app")
+    assert any(c["effect_id"] == "777" and c["name"] == "Alt Glow" for c in cat)
+
+
 # ---------------------------------------------------------------------------
 # Doctor / readiness
 # ---------------------------------------------------------------------------
@@ -573,6 +602,12 @@ def test_doctor_explicit_args_and_missing_tools(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     monkeypatch.setattr(doctor, "_has", lambda m: False)
     monkeypatch.delenv("LEGENDS_FONT_PATH")
+    # Drop host font candidates outside the sandbox (e.g. DejaVu on Linux runners).
+    real_candidates = D.default_capcut_font_candidates
+    monkeypatch.setattr(
+        D, "default_capcut_font_candidates",
+        lambda: tuple(c for c in real_candidates() if str(c).startswith(str(tmp_path))),
+    )
     rep = doctor.run_doctor(capcut_user_data=ud, capcut_app_dir=app)
     assert rep["paths"]["capcut_user_data"] == str(ud)
     assert rep["installed_capcut_version"] == "9.2.8.1"

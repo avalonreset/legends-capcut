@@ -634,7 +634,7 @@ def test_scan_local_effects_refreshes_catalog_cache(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(effects, "_CATALOG_CACHE", [{"effect_id": "old", "name": "Old", "kind": "filter"}])
     monkeypatch.setenv("LEGENDS_CAPCUT_USER_DATA", str(tmp_path / "none"))
     monkeypatch.setenv("LEGENDS_CAPCUT_APP_DIR", str(tmp_path / "none-app"))
-    monkeypatch.setattr(effects, "default_drafts_root", lambda: tmp_path / "no-drafts")
+    monkeypatch.setattr(effects, "default_drafts_root", lambda user_data=None: tmp_path / "no-drafts")
     fresh = effects.scan_local_effects()
     assert effects._CATALOG_CACHE is fresh
     assert effects.find_local_effect("Old") is None

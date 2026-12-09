@@ -3849,8 +3849,14 @@ def validate_draft(
     computed_max_end = stats["duration_us"]
     total_segments, broken_refs, overlaps = stats["segments"], stats["broken_refs"], stats["overlaps"]
     total_user_beats = stats["user_beat_markers"]
-    if dm and int(dm.get("tm_duration", -1)) != computed_max_end:
-        errors.append(f"draft_meta_info.tm_duration ({dm.get('tm_duration')}) != computed max segment end ({computed_max_end})")
+    if dm:
+        try:
+            meta_duration = int(dm.get("tm_duration", -1))
+        except (TypeError, ValueError):
+            errors.append(f"draft_meta_info.tm_duration ({dm.get('tm_duration')!r}) is not an integer")
+        else:
+            if meta_duration != computed_max_end:
+                errors.append(f"draft_meta_info.tm_duration ({dm.get('tm_duration')}) != computed max segment end ({computed_max_end})")
 
     return {
         "ok": len(errors) == 0,
