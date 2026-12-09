@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 - 2026-12-09
+
+- `validate_draft` reports a corrupt or truncated `draft_meta_info.json` as a validation issue instead of crashing.
+- `doctor --user-data` and effect name harvest now honor the supplied CapCut user-data path instead of falling back to the default location.
+- Non-numeric `tm_duration` values are reported as a validation issue instead of raising.
+- Hermetic test hardening: new BL-051 regression suite, Linux-safe doctor font test, no reliance on a local CapCut install.
+
 ## 0.1.1 - 2026-12-02
 
 - Add canonical `Agent setup (via \`cto-legends\`)` README marker, sync vendored `cto-legends` router skill pin (`ff90a8bd2348`), and standardize release artifact checksums.
