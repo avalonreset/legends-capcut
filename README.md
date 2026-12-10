@@ -5,6 +5,7 @@
 [![python](https://img.shields.io/badge/python-3.11%2B-000000?style=flat-square&labelColor=000000&color=ff0000)](pyproject.toml)
 [![platforms](https://img.shields.io/badge/platforms-windows%20%7C%20macos%20%7C%20linux-000000?style=flat-square&labelColor=000000&color=ff0000)](routes.json)
 [![license](https://img.shields.io/github/license/avalonreset/legends-capcut?label=license&style=flat-square&labelColor=000000&color=666666)](LICENSE)
+[![legends-capcut MCP server](https://glama.ai/mcp/servers/avalonreset/legends-capcut/badges/score.svg)](https://glama.ai/mcp/servers/avalonreset/legends-capcut)
 
 **Agent-native editing for CapCut Desktop: compile a plain JSON timeline into a real CapCut project, read any project back into scenes, patch one scene surgically, watch the editor play it back, and critique every scene before a human ever opens the file.**
 
