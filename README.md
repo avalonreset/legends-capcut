@@ -9,6 +9,8 @@
 
 **Agent-native editing for CapCut Desktop: compile a plain JSON timeline into a real CapCut project, read any project back into scenes, patch one scene surgically, watch the editor play it back, and critique every scene before a human ever opens the file.**
 
+**Specification & agent guide:** [cto-legends.com/modules/legends-capcut](https://cto-legends.com/modules/legends-capcut)
+
 ## `>_ agent handoff`
 
 Paste this into your coding agent, then talk to it in plain english about the cut you want.
