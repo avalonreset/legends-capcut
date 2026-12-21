@@ -611,8 +611,21 @@ def gui_open_project(
                 ed_win = cand
                 break
 
+    # CapCut leaves large transparent tool windows that swallow the owner's clicks;
+    # hide them so Ben can use the editor after automation (see winsafe.py).
+    healed: list[int] = []
+    if ed_win is not None and os.name == "nt":
+        try:
+            from .winsafe import heal_capcut_input
+
+            time.sleep(2.0)
+            healed = [w["hwnd"] for w in heal_capcut_input()]
+        except Exception:
+            healed = []
+
     return {
         "ok": ed_win is not None,
+        "healed_tool_windows": healed,
         "row_index": int(row_index),
         "click_x": target_x,
         "click_y": target_y,
